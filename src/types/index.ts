@@ -173,6 +173,7 @@ export interface DepartmentTool {
   baselineCommittedSeats: number; // baseline committed seats
   isBaselineOverridden?: boolean; // whether baseline seats were manually overridden
   manualCommittedSeatsOverride?: Record<string, number>;
+  monthlyCostOverrides?: Record<string, number>; // manual month-by-month cost override (£0 to pause/remove, or custom amount)
   vendorName?: string;
   notes?: string;
   createdAt?: string;

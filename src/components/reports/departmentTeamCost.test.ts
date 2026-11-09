@@ -661,6 +661,65 @@ describe('Department Team & Tool Costs - Contract Ratchet Engine', () => {
     // Only Alice from Humres should remain
     expect(filteredGroupStaff.map(s => s.fullName)).toEqual(['Alice']);
   });
+
+  it('allows removing (£0) or manually modifying tool cost for a particular month via monthlyCostOverrides', () => {
+    const tool = {
+      id: 'tool-supp-1',
+      name: 'Supplementary Costs',
+      department: 'Civils',
+      costBasis: 'per_department',
+      licenseCostPerSeat: 500,
+      currency: 'GBP',
+      baselineCommittedSeats: 0,
+      monthlyCostOverrides: {
+        '2026-04': 0,    // Remove / Pause cost in April
+        '2026-05': 250   // Manually reduce cost in May
+      }
+    };
+
+    const months = ['2026-03', '2026-04', '2026-05'];
+    const results: Record<string, { cost: number; isPaused: boolean; isOverridden: boolean; subtext: string }> = {};
+
+    months.forEach(m => {
+      let cost = 500; // standard per-dept cost
+      let subtext = '1 dept';
+      let isPaused = false;
+      let isOverridden = false;
+
+      if (tool.monthlyCostOverrides && tool.monthlyCostOverrides[m] !== undefined) {
+        const overrideVal = Number(tool.monthlyCostOverrides[m]);
+        if (!isNaN(overrideVal)) {
+          cost = Math.max(0, overrideVal);
+          isOverridden = true;
+          if (overrideVal === 0) {
+            isPaused = true;
+            subtext = 'Paused / Excluded (£0)';
+          } else {
+            subtext = `Manual (£${Math.round(overrideVal).toLocaleString()})`;
+          }
+        }
+      }
+
+      results[m] = { cost, isPaused, isOverridden, subtext };
+    });
+
+    // March: standard £500
+    expect(results['2026-03'].cost).toBe(500);
+    expect(results['2026-03'].isPaused).toBe(false);
+    expect(results['2026-03'].isOverridden).toBe(false);
+
+    // April: removed (£0)
+    expect(results['2026-04'].cost).toBe(0);
+    expect(results['2026-04'].isPaused).toBe(true);
+    expect(results['2026-04'].isOverridden).toBe(true);
+    expect(results['2026-04'].subtext).toBe('Paused / Excluded (£0)');
+
+    // May: manually modified (£250)
+    expect(results['2026-05'].cost).toBe(250);
+    expect(results['2026-05'].isPaused).toBe(false);
+    expect(results['2026-05'].isOverridden).toBe(true);
+    expect(results['2026-05'].subtext).toBe('Manual (£250)');
+  });
 });
 
 

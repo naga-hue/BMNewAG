@@ -16,7 +16,11 @@ import {
   DollarSign, 
   Calendar,
   Layers,
-  Filter
+  Filter,
+  Pause,
+  RotateCcw,
+  Check,
+  X
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Company, Staff, Placement, PayrollRecord, DepartmentTool, NominalCode, ToolCostBasis, ToolSplitMethod } from '../../types';
@@ -239,6 +243,25 @@ export default function DepartmentTeamCostTab({
 
   // State for filtering department pills by company in the tool modal
   const [deptScopeCompanyFilter, setDeptScopeCompanyFilter] = useState<string>('all');
+
+  // State for monthly tool cost override / remove modal
+  const [monthCostModal, setMonthCostModal] = useState<{
+    isOpen: boolean;
+    tool: DepartmentTool | null;
+    month: string;
+    calculatedCost: number;
+    currentCost: number;
+    amountInput: string;
+    isPaused: boolean;
+  }>({
+    isOpen: false,
+    tool: null,
+    month: '',
+    calculatedCost: 0,
+    currentCost: 0,
+    amountInput: '',
+    isPaused: false
+  });
 
   // Mapping of companyId to unique departments found in staff and company records
   const companyDepartmentsMap = useMemo(() => {
@@ -978,6 +1001,26 @@ export default function DepartmentTeamCostTab({
           }
         }
 
+        const calculatedCost = cost;
+        const hasManualCostOverride = tool.monthlyCostOverrides && tool.monthlyCostOverrides[m] !== undefined;
+        let isOverridden = false;
+        let isPaused = false;
+
+        if (hasManualCostOverride) {
+          const overrideVal = Number(tool.monthlyCostOverrides![m]);
+          if (!isNaN(overrideVal)) {
+            cost = Math.max(0, overrideVal);
+            isOverridden = true;
+            isRatcheted = false;
+            if (overrideVal === 0) {
+              isPaused = true;
+              subtext = 'Paused / Excluded (£0)';
+            } else {
+              subtext = `Manual (£${Math.round(overrideVal).toLocaleString()})`;
+            }
+          }
+        }
+
         periodTotalCost += cost;
         if (m <= reconciledCutoffMonth) {
           ytvCost += cost;
@@ -988,8 +1031,11 @@ export default function DepartmentTeamCostTab({
           committedSeats: committed,
           unutilizedSeats: unutilized,
           costGBP: cost,
+          calculatedCost,
           isRatcheted,
-          subtext
+          subtext,
+          isOverridden,
+          isPaused
         };
       });
 
@@ -1454,7 +1500,8 @@ export default function DepartmentTeamCostTab({
         renewalDate: toolForm.renewalDate,
         vendorName: toolForm.vendorName?.trim(),
         notes: toolForm.notes?.trim(),
-        manualCommittedSeatsOverride: editingTool?.manualCommittedSeatsOverride || {}
+        manualCommittedSeatsOverride: editingTool?.manualCommittedSeatsOverride || {},
+        monthlyCostOverrides: editingTool?.monthlyCostOverrides || {}
       };
 
       await saveDepartmentTool(toolToSave);
@@ -1478,6 +1525,61 @@ export default function DepartmentTeamCostTab({
     } catch (err: any) {
       console.error('Error deleting tool:', err);
       if (onShowToast) onShowToast('Failed to delete tool: ' + err.message, 'error');
+    }
+  };
+
+  const handleOpenMonthCostModal = (tool: DepartmentTool, month: string, currentCost: number, defaultCost: number) => {
+    const existingOverride = tool.monthlyCostOverrides?.[month];
+    const isPaused = existingOverride === 0;
+    setMonthCostModal({
+      isOpen: true,
+      tool,
+      month,
+      calculatedCost: defaultCost,
+      currentCost,
+      amountInput: existingOverride !== undefined ? String(existingOverride) : String(Math.round(currentCost)),
+      isPaused
+    });
+  };
+
+  const handleSaveMonthCostOverride = async (removeOverride: boolean = false, setZero: boolean = false) => {
+    if (!monthCostModal.tool) return;
+    const tool = monthCostModal.tool;
+    const m = monthCostModal.month;
+    const updatedOverrides = { ...(tool.monthlyCostOverrides || {}) };
+
+    if (removeOverride) {
+      delete updatedOverrides[m];
+    } else if (setZero) {
+      updatedOverrides[m] = 0;
+    } else {
+      const parsed = parseFloat(monthCostModal.amountInput);
+      if (isNaN(parsed) || parsed < 0) {
+        if (onShowToast) onShowToast('Please enter a valid non-negative amount', 'error');
+        return;
+      }
+      updatedOverrides[m] = parsed;
+    }
+
+    try {
+      const updatedTool: DepartmentTool = {
+        ...tool,
+        monthlyCostOverrides: updatedOverrides
+      };
+      await saveDepartmentTool(updatedTool);
+      setMonthCostModal(prev => ({ ...prev, isOpen: false }));
+      if (onShowToast) {
+        if (removeOverride) {
+          onShowToast(`Reset ${tool.name} for ${formatMonthLabel(m)} to standard calculation`, 'info');
+        } else if (setZero) {
+          onShowToast(`Removed / Paused cost for ${tool.name} in ${formatMonthLabel(m)} (£0)`, 'success');
+        } else {
+          onShowToast(`Updated ${tool.name} for ${formatMonthLabel(m)} to £${Number(monthCostModal.amountInput).toLocaleString()}`, 'success');
+        }
+      }
+    } catch (err: any) {
+      console.error('Error updating monthly tool cost:', err);
+      if (onShowToast) onShowToast('Failed to save monthly cost: ' + err.message, 'error');
     }
   };
 
@@ -3181,24 +3283,36 @@ export default function DepartmentTeamCostTab({
                         if (!d) return <td key={m} style={{ padding: '6px 6px', textAlign: 'right', width: '85px', minWidth: '85px', boxSizing: 'border-box' }}>—</td>;
 
                         const hasUnutilized = effectiveBasis === 'per_seat' && d.unutilizedSeats > 0;
+                        const isPaused = d.isPaused;
+                        const isOverridden = d.isOverridden;
                         return (
                           <td 
                             key={m} 
+                            onClick={() => handleOpenMonthCostModal(tool, m, d.costGBP, (d as any).calculatedCost ?? d.costGBP)}
                             style={{ 
                               textAlign: 'right', 
                               fontFamily: 'monospace',
                               padding: '6px 6px',
                               width: '85px',
                               minWidth: '85px',
-                              boxSizing: 'border-box'
+                              boxSizing: 'border-box',
+                              cursor: 'pointer',
+                              backgroundColor: isPaused ? 'rgba(239, 68, 68, 0.05)' : (isOverridden ? 'rgba(99, 102, 241, 0.06)' : undefined),
+                              transition: 'background-color 0.15s ease'
                             }}
-                            title={`Tool: ${tool.name}\nMonth: ${m}\n• Pricing Basis: ${effectiveBasis}\n• Monthly Cost: ${formatGBPExact(d.costGBP)}${effectiveBasis === 'per_seat' ? `\n• Committed: ${d.committedSeats} seats\n• Active: ${d.activeSeats}\n• Unutilized: ${d.unutilizedSeats} spare seats` : ''}`}
+                            title={`Tool: ${tool.name}\nMonth: ${m}\n${isPaused ? '⏸️ Cost Removed / Paused (£0)\n' : (isOverridden ? '✏️ Manually Overridden\n' : '')}• Pricing Basis: ${effectiveBasis}\n• Monthly Cost: ${formatGBPExact(d.costGBP)}${effectiveBasis === 'per_seat' ? `\n• Committed: ${d.committedSeats} seats\n• Active: ${d.activeSeats}\n• Unutilized: ${d.unutilizedSeats} spare seats` : ''}\n\n👉 Click to modify or remove/pause cost for this month`}
                           >
-                            <div>{formatGBP(d.costGBP)}</div>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '3px' }}>
+                              {isPaused && <span style={{ fontSize: '9px' }} title="Paused / Excluded">⏸️</span>}
+                              {!isPaused && isOverridden && <span style={{ fontSize: '9px', color: 'var(--accent)' }} title="Manually Overridden">✏️</span>}
+                              <span style={{ textDecoration: isPaused ? 'line-through' : 'none', opacity: isPaused ? 0.5 : 1 }}>
+                                {formatGBP(d.costGBP)}
+                              </span>
+                            </div>
                             <div style={{ 
                               fontSize: '9px', 
-                              color: hasUnutilized ? '#f59e0b' : 'var(--text-muted)',
-                              fontWeight: hasUnutilized ? 600 : 400 
+                              color: isPaused ? 'var(--danger)' : (isOverridden ? 'var(--accent)' : (hasUnutilized ? '#f59e0b' : 'var(--text-muted)')),
+                              fontWeight: hasUnutilized || isOverridden ? 600 : 400 
                             }}>
                               {d.subtext || (effectiveBasis === 'per_seat' ? `${d.committedSeats} seats` : '')}
                             </div>
@@ -4436,6 +4550,239 @@ export default function DepartmentTeamCostTab({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==============================================================
+          MODAL: MONTHLY TOOL COST OVERRIDE / EXCLUDE (REMOVE)
+          ============================================================== */}
+      {monthCostModal.isOpen && monthCostModal.tool && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: 'rgba(0, 0, 0, 0.6)',
+          backdropFilter: 'blur(3px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 9999,
+          padding: '20px'
+        }}>
+          <div style={{
+            backgroundColor: 'var(--bg-primary)',
+            border: '1px solid var(--border-color)',
+            borderRadius: 'var(--radius-lg)',
+            width: '100%',
+            maxWidth: '460px',
+            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.3)',
+            overflow: 'hidden'
+          }}>
+            {/* Modal Header */}
+            <div style={{
+              padding: '16px 20px',
+              borderBottom: '1px solid var(--border-color)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: 'var(--bg-secondary)'
+            }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Monthly Cost: {monthCostModal.tool.name}
+                </h3>
+                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Period: <strong>{formatMonthLabel(monthCostModal.month)}</strong> ({monthCostModal.month})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMonthCostModal(prev => ({ ...prev, isOpen: false }))}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  padding: '4px'
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Content */}
+            <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{
+                padding: '10px 14px',
+                backgroundColor: 'rgba(99, 102, 241, 0.05)',
+                border: '1px solid rgba(99, 102, 241, 0.2)',
+                borderRadius: 'var(--radius-md)',
+                fontSize: '12px',
+                color: 'var(--text-primary)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center'
+              }}>
+                <span>Standard Calculated Cost:</span>
+                <strong style={{ fontFamily: 'monospace', fontSize: '13px' }}>
+                  {formatGBPExact(monthCostModal.calculatedCost)}
+                </strong>
+              </div>
+
+              {/* Status Alert if overridden or paused */}
+              {monthCostModal.tool.monthlyCostOverrides && monthCostModal.tool.monthlyCostOverrides[monthCostModal.month] !== undefined && (
+                <div style={{
+                  padding: '8px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  backgroundColor: monthCostModal.isPaused ? 'rgba(239, 68, 68, 0.1)' : 'rgba(245, 158, 11, 0.1)',
+                  border: `1px solid ${monthCostModal.isPaused ? 'rgba(239, 68, 68, 0.3)' : 'rgba(245, 158, 11, 0.3)'}`,
+                  fontSize: '12px',
+                  color: monthCostModal.isPaused ? 'var(--danger)' : '#d97706',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}>
+                  <AlertCircle size={16} />
+                  <span>
+                    {monthCostModal.isPaused 
+                      ? `This cost is currently removed / paused (£0) for ${formatMonthLabel(monthCostModal.month)}.`
+                      : `This month is manually overridden to ${formatGBPExact(monthCostModal.currentCost)}.`}
+                  </span>
+                </div>
+              )}
+
+              {/* Quick Action: Pause / Exclude for this month */}
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: 'var(--text-primary)' }}>
+                  Quick Action:
+                </label>
+                <button
+                  type="button"
+                  onClick={() => handleSaveMonthCostOverride(false, true)}
+                  style={{
+                    width: '100%',
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    border: '1px dashed var(--danger)',
+                    backgroundColor: monthCostModal.isPaused ? 'var(--danger)' : 'rgba(239, 68, 68, 0.05)',
+                    color: monthCostModal.isPaused ? '#ffffff' : 'var(--danger)',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  <Pause size={14} />
+                  {monthCostModal.isPaused ? 'Cost Already Removed (£0)' : 'Remove / Pause Cost for this Month (£0)'}
+                </button>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+                  Sets this month's expense to £0 without affecting other months.
+                </span>
+              </div>
+
+              {/* Manual Amount Input */}
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: 'var(--text-primary)' }}>
+                  Or Modify Manually to Specific Amount (£ GBP):
+                </label>
+                <div style={{ position: 'relative' }}>
+                  <span style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }}>
+                    £
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0.00"
+                    value={monthCostModal.amountInput}
+                    onChange={(e) => setMonthCostModal(prev => ({ ...prev, amountInput: e.target.value }))}
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px 8px 24px',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'var(--bg-secondary)',
+                      color: 'var(--text-primary)',
+                      fontSize: '13px',
+                      fontFamily: 'monospace'
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '10px', paddingTop: '14px', borderTop: '1px solid var(--border-color)' }}>
+                {monthCostModal.tool.monthlyCostOverrides && monthCostModal.tool.monthlyCostOverrides[monthCostModal.month] !== undefined ? (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveMonthCostOverride(true, false)}
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'transparent',
+                      color: 'var(--text-secondary)',
+                      fontSize: '12px',
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                    title="Restore standard formula calculation"
+                  >
+                    <RotateCcw size={13} />
+                    Reset to Default
+                  </button>
+                ) : <div />}
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setMonthCostModal(prev => ({ ...prev, isOpen: false }))}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--border-color)',
+                      backgroundColor: 'transparent',
+                      color: 'var(--text-secondary)',
+                      fontSize: '13px',
+                      fontWeight: 500,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveMonthCostOverride(false, false)}
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: 'var(--radius-md)',
+                      border: 'none',
+                      backgroundColor: 'var(--accent)',
+                      color: '#ffffff',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <Check size={14} />
+                    Save Amount
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

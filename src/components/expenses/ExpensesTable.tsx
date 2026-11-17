@@ -1137,7 +1137,7 @@ export default function ExpensesTable({
             padding: '4px 10px',
             borderRadius: '6px',
             fontSize: '12px'
-          }} title="Transactions through this cutoff date are treated as reconciled bank actuals in P&L reports (YTV column)">
+          }} title="Transactions through this cutoff date are treated as reconciled bank actuals in P&L reports (YTD column)">
             <span style={{ fontWeight: 600, color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
               🏦 Reconciled Up To:
             </span>

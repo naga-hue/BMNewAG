@@ -1165,13 +1165,19 @@ export default function ReportsDashboard({
                 const hasDeptAllocs = targetStaff && Array.isArray(targetStaff.departmentAllocations) && targetStaff.departmentAllocations.length > 0;
 
                 if (hasDeptAllocs && !deptFilter.includes('all')) {
-                  const allocForView = targetStaff.departmentAllocations.find(a => deptFilter.includes(a.department));
-                  if (allocForView) {
-                    allocatedGbp += Number(allocForView.amount || 0);
-                  } else if (deptFilter.includes(targetStaff.department)) {
+                  let staffAllocTotal = 0;
+                  // 1. Any destination department split that is in the current view
+                  targetStaff.departmentAllocations.forEach(a => {
+                    if (deptFilter.includes(a.department)) {
+                      staffAllocTotal += Number(a.amount || 0);
+                    }
+                  });
+                  // 2. Plus any retained portion if the home department is in the current view
+                  if (deptFilter.includes(targetStaff.department)) {
                     const totalAllocAway = targetStaff.departmentAllocations.reduce((sum, a) => sum + Number(a.amount || 0), 0);
-                    allocatedGbp += Math.max(0, perStaffShare - totalAllocAway);
+                    staffAllocTotal += Math.max(0, perStaffShare - totalAllocAway);
                   }
+                  allocatedGbp += staffAllocTotal;
                 } else {
                   if (activeStaffIds.includes(staffId)) {
                     allocatedGbp += perStaffShare;
@@ -1411,18 +1417,30 @@ export default function ReportsDashboard({
         let staffCostForDept = staffCost;
         let isMatchingDept = deptFilter.includes('all') || deptFilter.includes(s.department);
 
-        if (hasDeptAllocs && !deptFilter.includes('all')) {
-          const allocForView = s.departmentAllocations.find(a => deptFilter.includes(a.department));
-          if (allocForView) {
-            staffCostForDept = Number(allocForView.amount || 0);
-            isMatchingDept = true;
-          } else if (deptFilter.includes(s.department)) {
+        if (deptFilter.includes('all')) {
+          staffCostForDept = staffCost;
+          isMatchingDept = true;
+        } else if (hasDeptAllocs) {
+          let totalAllocInView = 0;
+          let matched = false;
+          // 1. Any destination department split currently in view
+          s.departmentAllocations.forEach(a => {
+            if (deptFilter.includes(a.department)) {
+              totalAllocInView += Number(a.amount || 0);
+              matched = true;
+            }
+          });
+          // 2. Plus retained portion if home department is currently in view
+          if (deptFilter.includes(s.department)) {
             const totalAllocAway = s.departmentAllocations.reduce((sum, a) => sum + Number(a.amount || 0), 0);
-            staffCostForDept = Math.max(0, staffCost - totalAllocAway);
-            isMatchingDept = true;
-          } else {
-            isMatchingDept = false;
+            totalAllocInView += Math.max(0, staffCost - totalAllocAway);
+            matched = true;
           }
+          staffCostForDept = totalAllocInView;
+          isMatchingDept = matched;
+        } else {
+          isMatchingDept = deptFilter.includes(s.department);
+          staffCostForDept = staffCost;
         }
 
         // Always accumulate into projectedBreakdown for comparison visibility
@@ -2184,7 +2202,6 @@ export default function ReportsDashboard({
             let overheadsDetailHtml = '';
             codeKeys.forEach(code => {
               const total = rowData.reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0);
-              const ytvNominal = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0);
               const isExcluded = isNominalExcluded(code);
               const cols = rowData.map(row => {
                 const val = row.nominalBreakdown?.[code] || 0;
@@ -2195,7 +2212,6 @@ export default function ReportsDashboard({
                 <tr class="sub-row">
                   <td>↳ ${code}${isExcluded ? ' <span style="color:#ef4444; font-size:6.5pt; font-weight:700;">(Excluded)</span>' : ''}</td>
                   ${cols}
-                  <td style="font-weight:600; background:#f8fafc;">${formatGBP(ytvNominal)}</td>
                   <td style="font-weight:700;">${formatGBP(total)}</td>
                 </tr>
               `;
@@ -2205,7 +2221,6 @@ export default function ReportsDashboard({
             let balanceSheetDetailHtml = '';
             bsCodeKeys.forEach(code => {
               const total = rowData.reduce((acc, r) => acc + (r.balanceSheetBreakdown?.[code] || 0), 0);
-              const ytvBs = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.balanceSheetBreakdown?.[code] || 0), 0);
               const cols = rowData.map(row => {
                 const val = row.balanceSheetBreakdown?.[code] || 0;
                 return `<td style="opacity: ${val > 0 ? 1 : 0.4};">${val > 0 ? formatGBP(val) : '—'}</td>`;
@@ -2215,7 +2230,6 @@ export default function ReportsDashboard({
                 <tr class="sub-row">
                   <td>↳ ${code}</td>
                   ${cols}
-                  <td style="font-weight:600; background:#f8fafc;">${ytvBs > 0 ? formatGBP(ytvBs) : '—'}</td>
                   <td style="font-weight:700;">${formatGBP(total)}</td>
                 </tr>
               `;
@@ -2436,7 +2450,6 @@ export default function ReportsDashboard({
                     <tr>
                       <th>P&L Account Line Item (GBP)</th>
                       ${monthHeaders.map(mh => `<th>${mh}</th>`).join('')}
-                      <th style="background:#e0e7ff; color:#3730a3;">YTV</th>
                       <th style="background:#f1f5f9;">Period Total</th>
                     </tr>
                   </thead>
@@ -2445,36 +2458,32 @@ export default function ReportsDashboard({
                     <tr class="sub-row">
                       <td>Active Staff Headcount</td>
                       ${rowData.map(r => `<td>${r.headcount || 0}</td>`).join('')}
-                      <td style="background:#f8fafc;">—</td>
                       <td style="font-weight:700;">${Math.round(avgHeadcount)} avg</td>
                     </tr>
 
                     <!-- Section 1: Revenue -->
                     <tr class="section-hdr" style="color:#059669; background:#f0fdf4;">
-                      <td colspan="${monthsList.length + 3}">1. Revenue Stream Credits (Net Placements Billings)</td>
+                      <td colspan="${monthsList.length + 2}">1. Revenue Stream Credits (Net Placements Billings)</td>
                     </tr>
                     <tr class="row-summary" style="color:#059669; background:#f0fdf4;">
                       <td>Net Placements Fee Billings</td>
                       ${rowData.map(r => `<td>${formatGBP(r.revenue || 0)}</td>`).join('')}
-                      <td style="font-weight:700;">${formatGBP(ytvRevenue)}</td>
                       <td style="font-weight:800;">${formatGBP(totalRevenue)}</td>
                     </tr>
 
                     <!-- Section 2: Overheads -->
                     <tr class="section-hdr">
-                      <td colspan="${monthsList.length + 3}">2. Operating Overheads & Staff Remuneration</td>
+                      <td colspan="${monthsList.length + 2}">2. Operating Overheads & Staff Remuneration</td>
                     </tr>
                     <tr class="row-summary">
                       <td>Apportioned Overheads & SaaS</td>
                       ${rowData.map(r => `<td>${formatGBP(r.overheadsExpenses || 0)}</td>`).join('')}
-                      <td style="font-weight:700;">${formatGBP(ytvOverheads)}</td>
                       <td style="font-weight:800;">${formatGBP(totalOverheads)}</td>
                     </tr>
                     ${overheadsDetailHtml}
                     <tr class="row-summary" style="border-top:1.5px solid #cbd5e1;">
                       <td>Total Indirect Overheads</td>
                       ${rowData.map(r => `<td>${formatGBP(r.totalOverheads || r.overheadsExpenses || 0)}</td>`).join('')}
-                      <td style="font-weight:700;">${formatGBP(ytvOverheads)}</td>
                       <td style="font-weight:800;">${formatGBP(totalOverheads)}</td>
                     </tr>
 
@@ -2482,13 +2491,11 @@ export default function ReportsDashboard({
                     <tr class="row-pnl" style="color:${totalProfit >= 0 ? '#059669' : '#dc2626'};">
                       <td>🏆 EBITDA Net Profit Margin</td>
                       ${rowData.map(r => `<td>${formatGBP(r.netProfit || 0)}</td>`).join('')}
-                      <td style="font-weight:800; background:#e0e7ff; color:${ytvProfit >= 0 ? '#059669' : '#dc2626'};">${formatGBP(ytvProfit)}</td>
                       <td style="font-weight:800; background:#e2e8f0; color:${totalProfit >= 0 ? '#059669' : '#dc2626'};">${formatGBP(totalProfit)}</td>
                     </tr>
                     <tr class="sub-row" style="font-weight:600;">
                       <td>Net Margin % (Profit ÷ Sales)</td>
                       ${rowData.map(r => `<td>${r.revenue > 0 ? ((r.netProfit / r.revenue) * 100).toFixed(1) + '%' : '0.0%'}</td>`).join('')}
-                      <td style="background:#f8fafc;">${ytvRevenue > 0 ? ((ytvProfit / ytvRevenue) * 100).toFixed(1) + '%' : '0.0%'}</td>
                       <td style="font-weight:700;">${profitMargin.toFixed(1)}%</td>
                     </tr>
 
@@ -2496,18 +2503,16 @@ export default function ReportsDashboard({
                     <tr class="row-summary" style="background:#eff6ff; color:#1d4ed8; border-top: 1px dashed #3b82f6;">
                       <td>📈 Cumulative Carry-Forward P&L</td>
                       ${cumulativeColsHtml}
-                      <td style="font-weight:700; background:#e0e7ff; color:${ytvProfit >= 0 ? '#15803d' : '#b91c1c'};">${formatGBP(ytvProfit)}</td>
                       <td style="font-weight:800; background:#e2e8f0; color:${totalProfit >= 0 ? '#15803d' : '#b91c1c'};">${formatGBP(totalProfit)}</td>
                     </tr>
 
                     <!-- Section 5: Non-P&L Balance Sheet Items -->
                     <tr class="section-hdr">
-                      <td colspan="${monthsList.length + 3}">3. Non-P&L Balance Sheet Items (Cash Flow Only)</td>
+                      <td colspan="${monthsList.length + 2}">3. Non-P&L Balance Sheet Items (Cash Flow Only)</td>
                     </tr>
                     <tr class="row-summary">
                       <td>Refundable Deposits & Prepayments</td>
                       ${rowData.map(r => `<td>${formatGBP(r.balanceSheetTotal || 0)}</td>`).join('')}
-                      <td style="font-weight:700;">${formatGBP(ytvBsTotal)}</td>
                       <td style="font-weight:800;">${formatGBP(totalBsTotal)}</td>
                     </tr>
                     ${balanceSheetDetailHtml}
@@ -2554,11 +2559,10 @@ export default function ReportsDashboard({
                 profitMargin.toFixed(1) + '%'
               ],
               [],
-              ['Metric / Account Line Item (GBP)', ...monthHeaders, 'YTV (Reconciled)', 'Period Total'],
+              ['Metric / Account Line Item (GBP)', ...monthHeaders, 'Period Total'],
               [
                 'Active Team Headcount',
                 ...rowData.map(r => r.headcount || 0),
-                '—',
                 Math.round(avgHeadcount) + ' (Avg)'
               ],
               [],
@@ -2566,7 +2570,6 @@ export default function ReportsDashboard({
               [
                 '  Net Placements Fee Billings',
                 ...rowData.map(r => Math.round(r.revenue || 0)),
-                Math.round(ytvRevenue),
                 Math.round(totalRevenue)
               ],
               [],
@@ -2574,7 +2577,6 @@ export default function ReportsDashboard({
               [
                 '  Apportioned Overheads & SaaS',
                 ...rowData.map(r => Math.round(r.overheadsExpenses || 0)),
-                Math.round(ytvOverheads),
                 Math.round(totalOverheads)
               ]
             ];
@@ -2583,15 +2585,13 @@ export default function ReportsDashboard({
             codeKeys.forEach(code => {
               const isExcluded = isNominalExcluded(code);
               const vals = rowData.map(r => Math.round(r.nominalBreakdown?.[code] || 0));
-              const ytvNominal = Math.round(rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0));
               const totalNominal = Math.round(rowData.reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0));
-              summaryAoa.push([`    ↳ ${code}${isExcluded ? ' (Excluded)' : ''}`, ...vals, ytvNominal, totalNominal]);
+              summaryAoa.push([`    ↳ ${code}${isExcluded ? ' (Excluded)' : ''}`, ...vals, totalNominal]);
             });
 
             summaryAoa.push([
               'TOTAL INDIRECT OVERHEADS',
               ...rowData.map(r => Math.round(r.totalOverheads || r.overheadsExpenses || 0)),
-              Math.round(ytvOverheads),
               Math.round(totalOverheads)
             ]);
             summaryAoa.push([]);
@@ -2600,13 +2600,11 @@ export default function ReportsDashboard({
             summaryAoa.push([
               '🏆 EBITDA NET PROFIT / CONTRIBUTION (P&L)',
               ...rowData.map(r => Math.round(r.netProfit || 0)),
-              Math.round(ytvProfit),
               Math.round(totalProfit)
             ]);
             summaryAoa.push([
               'Net Margin % (Profit ÷ Sales)',
               ...rowData.map(r => ((r.revenue > 0 ? (r.netProfit / r.revenue) * 100 : 0).toFixed(1) + '%')),
-              (ytvRevenue > 0 ? (ytvProfit / ytvRevenue) * 100 : 0).toFixed(1) + '%',
               profitMargin.toFixed(1) + '%'
             ]);
             summaryAoa.push([]);
@@ -2620,7 +2618,6 @@ export default function ReportsDashboard({
             summaryAoa.push([
               '📈 CUMULATIVE CARRY-FORWARD P&L (RUNNING BALANCE)',
               ...cumVals,
-              Math.round(ytvProfit),
               Math.round(totalProfit)
             ]);
             summaryAoa.push([]);
@@ -2630,22 +2627,19 @@ export default function ReportsDashboard({
             summaryAoa.push([
               '  Refundable Deposits & Prepayments',
               ...rowData.map(r => Math.round(r.balanceSheetTotal || 0)),
-              Math.round(ytvBsTotal),
               Math.round(totalBsTotal)
             ]);
 
             bsCodeKeys.forEach(code => {
               const vals = rowData.map(r => Math.round(r.balanceSheetBreakdown?.[code] || 0));
-              const ytvBs = Math.round(rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.balanceSheetBreakdown?.[code] || 0), 0));
               const totalBs = Math.round(rowData.reduce((acc, r) => acc + (r.balanceSheetBreakdown?.[code] || 0), 0));
-              summaryAoa.push([`    ↳ ${code}`, ...vals, ytvBs, totalBs]);
+              summaryAoa.push([`    ↳ ${code}`, ...vals, totalBs]);
             });
 
             const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
             wsSummary['!cols'] = [
               { wch: 45 },
               ...monthsList.map(() => ({ wch: 14 })),
-              { wch: 18 },
               { wch: 18 }
             ];
             XLSX.utils.book_append_sheet(wb, wsSummary, "Group P&L Summary");
@@ -2656,12 +2650,12 @@ export default function ReportsDashboard({
             compAoa.push(["Period Range:", `${startMonth} to ${endMonth}`]);
             compAoa.push(["Bank Cutoff Date:", `${reconciledCutoffDate} (Actuals through cutoff, forecast thereafter)`]);
             compAoa.push([]);
-            compAoa.push(["Nominal Code / Line Item", "Type", ...monthHeaders, "YTV", "Period Total"]);
+            compAoa.push(["Nominal Code / Line Item", "Type", ...monthHeaders, "Period Total"]);
 
             // Total Apportioned
-            compAoa.push(["Total Apportioned Overheads", "P&L Recognized", ...rowData.map(r => Math.round(r.overheadsExpenses || 0)), Math.round(ytvOverheads), Math.round(totalOverheads)]);
-            compAoa.push(["", "Bank Paid (Actuals)", ...rowData.map(r => Math.round(r.overheadsPaid || 0)), Math.round(rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.overheadsPaid || 0), 0)), Math.round(rowData.reduce((acc, r) => acc + (r.overheadsPaid || 0), 0))]);
-            compAoa.push(["", "Projected Forecast", ...rowData.map(r => Math.round(r.overheadsProjected || 0)), Math.round(rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.overheadsProjected || 0), 0)), Math.round(rowData.reduce((acc, r) => acc + (r.overheadsProjected || 0), 0))]);
+            compAoa.push(["Total Apportioned Overheads", "P&L Recognized", ...rowData.map(r => Math.round(r.overheadsExpenses || 0)), Math.round(totalOverheads)]);
+            compAoa.push(["", "Bank Paid (Actuals)", ...rowData.map(r => Math.round(r.overheadsPaid || 0)), Math.round(rowData.reduce((acc, r) => acc + (r.overheadsPaid || 0), 0))]);
+            compAoa.push(["", "Projected Forecast", ...rowData.map(r => Math.round(r.overheadsProjected || 0)), Math.round(rowData.reduce((acc, r) => acc + (r.overheadsProjected || 0), 0))]);
             compAoa.push([]);
 
             // Each nominal code
@@ -2670,17 +2664,13 @@ export default function ReportsDashboard({
               const paidVals = rowData.map(r => Math.round(r.nominalPaidBreakdown?.[code] || 0));
               const projVals = rowData.map(r => Math.round(r.nominalProjectedBreakdown?.[code] || 0));
 
-              const ytvRecCode = Math.round(rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0));
-              const ytvPaidCode = Math.round(rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.nominalPaidBreakdown?.[code] || 0), 0));
-              const ytvProjCode = Math.round(rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.nominalProjectedBreakdown?.[code] || 0), 0));
-
               const totRecCode = Math.round(rowData.reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0));
               const totPaidCode = Math.round(rowData.reduce((acc, r) => acc + (r.nominalPaidBreakdown?.[code] || 0), 0));
               const totProjCode = Math.round(rowData.reduce((acc, r) => acc + (r.nominalProjectedBreakdown?.[code] || 0), 0));
 
-              compAoa.push([code, "P&L Recognized", ...recVals, ytvRecCode, totRecCode]);
-              compAoa.push(["", "Bank Paid", ...paidVals, ytvPaidCode, totPaidCode]);
-              compAoa.push(["", "Projected", ...projVals, ytvProjCode, totProjCode]);
+              compAoa.push([code, "P&L Recognized", ...recVals, totRecCode]);
+              compAoa.push(["", "Bank Paid", ...paidVals, totPaidCode]);
+              compAoa.push(["", "Projected", ...projVals, totProjCode]);
             });
 
             const wsComp = XLSX.utils.aoa_to_sheet(compAoa);
@@ -2688,7 +2678,6 @@ export default function ReportsDashboard({
               { wch: 35 },
               { wch: 20 },
               ...monthsList.map(() => ({ wch: 14 })),
-              { wch: 16 },
               { wch: 16 }
             ];
             XLSX.utils.book_append_sheet(wb, wsComp, "Paid vs Projected");
@@ -2824,7 +2813,7 @@ export default function ReportsDashboard({
         const handleCellClick = (label, categoryKey, monthKey, amount, nominalCode = null) => {
           let periodLabel = '(YTD Period Total)';
           if (monthKey === 'ytv') {
-            periodLabel = `(YTV Reconciled Bank Actuals through ${reconciledCutoffDate})`;
+            periodLabel = `(YTD Reconciled Bank Actuals through ${reconciledCutoffDate})`;
           } else if (monthKey) {
             periodLabel = `(${new Date(monthKey + '-02').toLocaleDateString(undefined, { month: 'short', year: 'numeric' })})`;
           }
@@ -2840,7 +2829,6 @@ export default function ReportsDashboard({
 
         const renderRow = (label, key, isBold = false, isSub = false, color = 'var(--text-primary)') => {
           const ytdSum = rowData.reduce((acc, row) => acc + (row[key] || 0), 0);
-          const ytvSum = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, row) => acc + (row[key] || 0), 0);
           return (
             <tr style={{ fontWeight: isBold ? 700 : 400 }}>
               <td 
@@ -2869,20 +2857,6 @@ export default function ReportsDashboard({
                   </td>
                 );
               })}
-              <td 
-                style={{ 
-                  textAlign: 'right', 
-                  fontWeight: 600, 
-                  color, 
-                  backgroundColor: 'rgba(99, 102, 241, 0.04)', 
-                  borderLeft: '1px solid rgba(99, 102, 241, 0.15)',
-                  cursor: 'pointer' 
-                }}
-                onClick={() => handleCellClick(label, key, 'ytv', ytvSum)}
-                title={`Click to view reconciled bank actuals through ${reconciledCutoffDate}`}
-              >
-                {formatGBP(ytvSum)}
-              </td>
               <td 
                 style={{ textAlign: 'right', fontWeight: 700, color, backgroundColor: 'rgba(255,255,255,0.02)', cursor: 'pointer' }}
                 onClick={() => handleCellClick(label, key, null, ytdSum)}
@@ -2992,7 +2966,7 @@ export default function ReportsDashboard({
                     </span>
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                    The <strong>YTV</strong> column in the table below totals actual bank transactions reconciled up through this cutoff date.
+                    Actual bank transactions are reconciled up through this cutoff date.
                   </div>
                 </div>
               </div>
@@ -3583,23 +3557,13 @@ export default function ReportsDashboard({
                       const label = new Date(m + '-02').toLocaleDateString(undefined, { month: 'short', year: '2-digit' });
                       return <th key={m} style={{ textAlign: 'right', fontWeight: 700 }}>{label}</th>;
                     })}
-                    <th style={{ 
-                      textAlign: 'right', 
-                      fontWeight: 700, 
-                      backgroundColor: 'rgba(99, 102, 241, 0.08)',
-                      color: 'var(--primary)',
-                      borderLeft: '1px solid rgba(99, 102, 241, 0.2)',
-                      whiteSpace: 'nowrap'
-                    }} title={`Year-To-Date Bank Actuals (Reconciled through ${reconciledCutoffDate})`}>
-                      YTV
-                    </th>
                     <th style={{ textAlign: 'right', fontWeight: 700, backgroundColor: 'rgba(255,255,255,0.04)' }}>Period Total</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr style={{ fontWeight: 600, backgroundColor: 'rgba(255,255,255,0.01)' }}>
                     <td>Revenue stream credits</td>
-                    <td colSpan={monthsList.length + 2} />
+                    <td colSpan={monthsList.length + 1} />
                   </tr>
                   {renderRow('Net Placements Fee Billings', 'revenue', false, true, 'var(--success)')}
                   
@@ -3607,7 +3571,7 @@ export default function ReportsDashboard({
 
                   <tr style={{ fontWeight: 600, backgroundColor: 'rgba(255,255,255,0.01)' }}>
                     <td>Overheads & Staff Expenses</td>
-                    <td colSpan={monthsList.length + 2} />
+                    <td colSpan={monthsList.length + 1} />
                   </tr>
 
                   {/* Apportioned Overheads & SaaS (Expandable) */}
@@ -3734,36 +3698,6 @@ export default function ReportsDashboard({
                       );
                     })}
                     {(() => {
-                      const ytvOverheadsSum = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, row) => acc + (row.overheadsExpenses || 0), 0);
-                      const ytvPaidSum = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, row) => acc + (row.overheadsPaid || 0), 0);
-                      const displayYtv = overheadViewMode === 'paid' ? ytvPaidSum : ytvOverheadsSum;
-                      return (
-                        <td 
-                          style={{ 
-                            textAlign: 'right', 
-                            fontWeight: 600, 
-                            backgroundColor: 'rgba(99, 102, 241, 0.04)', 
-                            borderLeft: '1px solid rgba(99, 102, 241, 0.15)',
-                            cursor: 'pointer',
-                            verticalAlign: 'middle'
-                          }}
-                          onClick={() => handleCellClick('Apportioned Overheads & SaaS', 'overheadsExpenses', 'ytv', ytvOverheadsSum)}
-                          title={`Click to view reconciled overhead expenses through ${reconciledCutoffDate}`}
-                        >
-                          {overheadViewMode === 'compare' ? (
-                            <div>
-                              <div>{formatGBP(ytvOverheadsSum)}</div>
-                              <div style={{ fontSize: '9px', display: 'flex', gap: '4px', justifyContent: 'flex-end', marginTop: '2px' }}>
-                                <span style={{ color: '#10b981', fontWeight: 600 }} title="Paid through bank reconciliation cutoff">P:{formatGBP(ytvPaidSum)}</span>
-                              </div>
-                            </div>
-                          ) : (
-                            formatGBP(displayYtv)
-                          )}
-                        </td>
-                      );
-                    })()}
-                    {(() => {
                       const totalOverheadsSum = rowData.reduce((acc, row) => acc + (row.overheadsExpenses || 0), 0);
                       const totalPaidSum = rowData.reduce((acc, row) => acc + (row.overheadsPaid || 0), 0);
                       const totalProjSum = rowData.reduce((acc, row) => acc + (row.overheadsProjected || 0), 0);
@@ -3809,10 +3743,7 @@ export default function ReportsDashboard({
                       const ytdSum = rowData.reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0);
                       const ytdPaidSum = rowData.reduce((acc, r) => acc + (r.nominalPaidBreakdown?.[code] || 0), 0);
                       const ytdProjSum = rowData.reduce((acc, r) => acc + (r.nominalProjectedBreakdown?.[code] || 0), 0);
-                      const ytvSum = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.nominalBreakdown?.[code] || 0), 0);
-                      const ytvPaidSum = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.nominalPaidBreakdown?.[code] || 0), 0);
                       const displayYtd = overheadViewMode === 'paid' ? ytdPaidSum : overheadViewMode === 'projected' ? ytdProjSum : ytdSum;
-                      const displayYtv = overheadViewMode === 'paid' ? ytvPaidSum : ytvSum;
                       return (
                         <tr 
                           key={code} 
@@ -3920,31 +3851,6 @@ export default function ReportsDashboard({
                           <td 
                             style={{ 
                               textAlign: 'right', 
-                              fontWeight: 600, 
-                              backgroundColor: 'rgba(99, 102, 241, 0.04)', 
-                              borderLeft: '1px solid rgba(99, 102, 241, 0.15)',
-                              cursor: 'pointer',
-                              textDecoration: isExcluded ? 'line-through' : 'none',
-                              opacity: isExcluded ? 0.4 : 1,
-                              verticalAlign: 'middle'
-                            }}
-                            onClick={() => handleCellClick(`Nominal Cost: ${code}`, 'nominal', 'ytv', ytvSum, code)}
-                            title={`Click to view reconciled ${code} transactions through ${reconciledCutoffDate}`}
-                          >
-                            {overheadViewMode === 'compare' ? (
-                              <div>
-                                <div>{formatGBP(ytvSum)}</div>
-                                <div style={{ fontSize: '9px', display: 'flex', gap: '3px', justifyContent: 'flex-end', marginTop: '1px' }}>
-                                  <span style={{ color: '#10b981', fontWeight: 600 }} title="Paid actuals through cutoff">P:{formatGBP(ytvPaidSum)}</span>
-                                </div>
-                              </div>
-                            ) : (
-                              formatGBP(displayYtv)
-                            )}
-                          </td>
-                          <td 
-                            style={{ 
-                              textAlign: 'right', 
                               fontWeight: 700, 
                               backgroundColor: 'rgba(255,255,255,0.02)', 
                               cursor: 'pointer',
@@ -3981,20 +3887,6 @@ export default function ReportsDashboard({
                         {formatGBP(row.netProfit)}
                       </td>
                     ))}
-                    {(() => {
-                      const ytvNetProfit = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + r.netProfit, 0);
-                      return (
-                        <td style={{ 
-                          textAlign: 'right', 
-                          fontWeight: 700, 
-                          color: ytvNetProfit >= 0 ? 'var(--success)' : 'var(--danger)', 
-                          backgroundColor: 'rgba(99, 102, 241, 0.04)',
-                          borderLeft: '1px solid rgba(99, 102, 241, 0.15)' 
-                        }} title={`Reconciled EBITDA Net Profit through ${reconciledCutoffDate}`}>
-                          {formatGBP(ytvNetProfit)}
-                        </td>
-                      );
-                    })()}
                     <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--success)', backgroundColor: 'rgba(255,255,255,0.02)' }}>
                       {formatGBP(rowData.reduce((acc, r) => acc + r.netProfit, 0))}
                     </td>
@@ -4057,25 +3949,6 @@ export default function ReportsDashboard({
                         </td>
                       );
                     })}
-                    {(() => {
-                      const ytvBsTotal = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, row) => acc + (row.balanceSheetTotal || 0), 0);
-                      return (
-                        <td 
-                          style={{ 
-                            textAlign: 'right', 
-                            fontWeight: 600, 
-                            backgroundColor: 'rgba(99, 102, 241, 0.04)', 
-                            borderLeft: '1px solid rgba(99, 102, 241, 0.15)',
-                            cursor: 'pointer',
-                            color: 'var(--text-muted)'
-                          }}
-                          onClick={() => handleCellClick('Refundable Deposits & Prepayments', 'balanceSheet', 'ytv', ytvBsTotal)}
-                          title={`Click to view reconciled balance sheet items through ${reconciledCutoffDate}`}
-                        >
-                          {ytvBsTotal > 0 ? formatGBP(ytvBsTotal) : '—'}
-                        </td>
-                      );
-                    })()}
                     <td 
                       style={{ textAlign: 'right', fontWeight: 700, backgroundColor: 'rgba(255,255,255,0.02)', cursor: 'pointer', color: 'var(--text-muted)' }}
                       onClick={() => handleCellClick('Refundable Deposits & Prepayments', 'balanceSheet', null, rowData.reduce((acc, row) => acc + (row.balanceSheetTotal || 0), 0))}
@@ -4098,7 +3971,6 @@ export default function ReportsDashboard({
 
                     return codeKeys.map(code => {
                       const ytdSum = rowData.reduce((acc, r) => acc + (r.balanceSheetBreakdown?.[code] || 0), 0);
-                      const ytvSum = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + (r.balanceSheetBreakdown?.[code] || 0), 0);
                       return (
                         <tr key={code} style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
                           <td 
@@ -4127,20 +3999,6 @@ export default function ReportsDashboard({
                               </td>
                             );
                           })}
-                          <td 
-                            style={{ 
-                              textAlign: 'right', 
-                              fontWeight: 600, 
-                              backgroundColor: 'rgba(99, 102, 241, 0.04)', 
-                              borderLeft: '1px solid rgba(99, 102, 241, 0.15)',
-                              cursor: 'pointer',
-                              color: 'var(--text-muted)'
-                            }}
-                            onClick={() => handleCellClick(`Balance Sheet Item: ${code}`, 'balanceSheet', 'ytv', ytvSum, code)}
-                            title={`Click to view reconciled ${code} items through ${reconciledCutoffDate}`}
-                          >
-                            {ytvSum > 0 ? formatGBP(ytvSum) : '—'}
-                          </td>
                           <td 
                             style={{ 
                               textAlign: 'right', 
@@ -4177,7 +4035,6 @@ export default function ReportsDashboard({
                         {row.headcount} active
                       </td>
                     ))}
-                    <td style={{ textAlign: 'right', backgroundColor: 'rgba(99, 102, 241, 0.04)', borderLeft: '1px solid rgba(99, 102, 241, 0.15)' }}>—</td>
                     <td style={{ textAlign: 'right', backgroundColor: 'rgba(255,255,255,0.02)' }}>—</td>
                   </tr>
                 </tbody>
@@ -5374,7 +5231,6 @@ export default function ReportsDashboard({
 
             const renderIndiaRow = (label, key, isBold = false, isSub = false, color = 'var(--text-primary)') => {
               const ytdSum = rowData.reduce((acc, row) => acc + (row[key] || 0), 0);
-              const ytvSum = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, row) => acc + (row[key] || 0), 0);
               return (
                 <tr style={{ fontWeight: isBold ? 700 : 400 }}>
                   <td style={{ paddingLeft: isSub ? '24px' : '12px', color }}>{label}</td>
@@ -5383,9 +5239,6 @@ export default function ReportsDashboard({
                       {formatINR(row[key] || 0)}
                     </td>
                   ))}
-                  <td style={{ textAlign: 'right', fontWeight: 600, color, backgroundColor: 'rgba(99, 102, 241, 0.04)', borderLeft: '1px solid rgba(99, 102, 241, 0.15)' }}>
-                    {formatINR(ytvSum)}
-                  </td>
                   <td style={{ textAlign: 'right', fontWeight: 700, color, backgroundColor: 'rgba(255,255,255,0.02)' }}>
                     {formatINR(ytdSum)}
                   </td>
@@ -5412,23 +5265,13 @@ export default function ReportsDashboard({
                         const label = new Date(m + '-02').toLocaleDateString(undefined, { month: 'short', year: '2-digit' });
                         return <th key={m} style={{ textAlign: 'right', fontWeight: 700 }}>{label}</th>;
                       })}
-                      <th style={{ 
-                        textAlign: 'right', 
-                        fontWeight: 700, 
-                        backgroundColor: 'rgba(99, 102, 241, 0.08)',
-                        color: 'var(--primary)',
-                        borderLeft: '1px solid rgba(99, 102, 241, 0.2)',
-                        whiteSpace: 'nowrap'
-                      }} title={`Year-To-Date Bank Actuals (Reconciled through ${reconciledCutoffDate})`}>
-                        YTV
-                      </th>
                       <th style={{ textAlign: 'right', fontWeight: 700, backgroundColor: 'rgba(255,255,255,0.04)' }}>Period Total</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr style={{ fontWeight: 600, backgroundColor: 'rgba(255,255,255,0.01)' }}>
                       <td>Revenue Credits (INR)</td>
-                      <td colSpan={monthsList.length + 2} />
+                      <td colSpan={monthsList.length + 1} />
                     </tr>
                     {renderIndiaRow('Net Placements Fee Billings', 'revenue', false, true, 'var(--success)')}
                     
@@ -5436,7 +5279,7 @@ export default function ReportsDashboard({
 
                     <tr style={{ fontWeight: 600, backgroundColor: 'rgba(255,255,255,0.01)' }}>
                       <td>Overheads & Staff Expenses (INR)</td>
-                      <td colSpan={monthsList.length + 2} />
+                      <td colSpan={monthsList.length + 1} />
                     </tr>
                     {renderIndiaRow('Apportioned Overheads & SaaS', 'overheadsExpenses', false, true)}
                     {renderIndiaRow('Total Indirect Overheads', 'totalOverheads', true, true, 'var(--text-secondary)')}
@@ -5450,20 +5293,6 @@ export default function ReportsDashboard({
                           {formatINR(row.netProfit)}
                         </td>
                       ))}
-                      {(() => {
-                        const ytvNetProfit = rowData.filter((r, idx) => monthsList[idx] <= reconciledCutoffMonth).reduce((acc, r) => acc + r.netProfit, 0);
-                        return (
-                          <td style={{ 
-                            textAlign: 'right', 
-                            fontWeight: 700, 
-                            color: ytvNetProfit >= 0 ? 'var(--success)' : 'var(--danger)', 
-                            backgroundColor: 'rgba(99, 102, 241, 0.04)',
-                            borderLeft: '1px solid rgba(99, 102, 241, 0.15)' 
-                          }}>
-                            {formatINR(ytvNetProfit)}
-                          </td>
-                        );
-                      })()}
                       <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--success)', backgroundColor: 'rgba(255,255,255,0.02)' }}>
                         {formatINR(rowData.reduce((acc, r) => acc + r.netProfit, 0))}
                       </td>
@@ -5476,7 +5305,6 @@ export default function ReportsDashboard({
                           {row.headcount} active
                         </td>
                       ))}
-                      <td style={{ textAlign: 'right', backgroundColor: 'rgba(99, 102, 241, 0.04)', borderLeft: '1px solid rgba(99, 102, 241, 0.15)' }}>—</td>
                       <td style={{ textAlign: 'right', backgroundColor: 'rgba(255,255,255,0.02)' }}>—</td>
                     </tr>
                   </tbody>

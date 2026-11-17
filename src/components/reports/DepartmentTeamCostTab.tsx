@@ -400,8 +400,12 @@ export default function DepartmentTeamCostTab({
           return (isTargetStaff || isPayeeMatch) && isRemunNominal;
         });
 
-        const isAllocOnly = !deptFilter.includes('all') && !deptFilter.includes(s.department || '');
-        const hasAllocAway = !deptFilter.includes('all') && deptFilter.includes(s.department || '') && Array.isArray(s.departmentAllocations) && s.departmentAllocations.length > 0;
+        const isHomeInView = deptFilter.includes('all') || deptFilter.includes(s.department || '');
+        const hasDeptAllocs = !deptFilter.includes('all') && Array.isArray(s.departmentAllocations) && s.departmentAllocations.length > 0;
+        const allocsInView = hasDeptAllocs ? (s.departmentAllocations || []).filter(a => deptFilter.includes(a.department)) : [];
+        const allocsAway = hasDeptAllocs ? (s.departmentAllocations || []).filter(a => !deptFilter.includes(a.department)) : [];
+        const fixedAmtInView = allocsInView.reduce((acc, a) => acc + Number(a.amount || 0), 0);
+        const totalAllocAway = allocsAway.reduce((acc, a) => acc + Number(a.amount || 0), 0);
 
         if (staffDirectExpenses.length > 0) {
           const bankPaidTotal = staffDirectExpenses.reduce((sum, e) => sum + toGBP(Number(e.amount || 0), e.currency || 'GBP'), 0);
@@ -410,26 +414,21 @@ export default function DepartmentTeamCostTab({
             // align directly with whatever was paid from the bank (matching Group P&L 100%)
             const paidAmount = bankPaidTotal;
 
-            if (isAllocOnly) {
-              const alloc = (s.departmentAllocations || []).find(a => deptFilter.includes(a.department));
-              if (alloc) {
-                const fixedAmt = Number(alloc.amount || 0);
-                matrix[s.id][m] = {
-                  ...cell,
-                  basic: fixedAmt,
-                  commission: 0,
-                  reimbursements: 0,
-                  total: fixedAmt,
-                  totalWithReimbursements: fixedAmt,
-                  isReconciled: true,
-                  notes: `🔀 Fixed Split: £${fixedAmt.toLocaleString()}/mo allocated to ${alloc.department} (Home: ${s.department})`
-                };
-                return;
-              }
+            if (!isHomeInView && fixedAmtInView > 0) {
+              matrix[s.id][m] = {
+                ...cell,
+                basic: fixedAmtInView,
+                commission: 0,
+                reimbursements: 0,
+                total: fixedAmtInView,
+                totalWithReimbursements: fixedAmtInView,
+                isReconciled: true,
+                notes: `🔀 Fixed Split: £${fixedAmtInView.toLocaleString()}/mo allocated to ${allocsInView.map(a => a.department).join(', ')} (Home: ${s.department})`
+              };
+              return;
             }
 
-            if (hasAllocAway) {
-              const totalAllocAway = (s.departmentAllocations || []).reduce((acc, a) => acc + Number(a.amount || 0), 0);
+            if (isHomeInView && totalAllocAway > 0) {
               const retainedBasic = Math.max(0, paidAmount - totalAllocAway);
               matrix[s.id][m] = {
                 ...cell,
@@ -437,7 +436,7 @@ export default function DepartmentTeamCostTab({
                 total: retainedBasic,
                 totalWithReimbursements: paidAmount,
                 isReconciled: true,
-                notes: `Home Dept Balance: £${retainedBasic.toLocaleString()} (after £${totalAllocAway.toLocaleString()} split to ${(s.departmentAllocations || []).map(a => a.department).join(', ')})`
+                notes: `Home Dept Balance: £${retainedBasic.toLocaleString()} (after £${totalAllocAway.toLocaleString()} split to ${allocsAway.map(a => a.department).join(', ')})`
               };
               return;
             }
@@ -455,32 +454,27 @@ export default function DepartmentTeamCostTab({
         }
 
         // For forecast / non-expense months:
-        if (isAllocOnly) {
-          const alloc = (s.departmentAllocations || []).find(a => deptFilter.includes(a.department));
-          if (alloc) {
-            const fixedAmt = Number(alloc.amount || 0);
-            matrix[s.id][m] = {
-              ...cell,
-              basic: fixedAmt,
-              commission: 0,
-              reimbursements: 0,
-              total: fixedAmt,
-              totalWithReimbursements: fixedAmt,
-              notes: `🔀 Fixed Split Forecast: £${fixedAmt.toLocaleString()}/mo allocated to ${alloc.department}`
-            };
-            return;
-          }
+        if (!isHomeInView && fixedAmtInView > 0) {
+          matrix[s.id][m] = {
+            ...cell,
+            basic: fixedAmtInView,
+            commission: 0,
+            reimbursements: 0,
+            total: fixedAmtInView,
+            totalWithReimbursements: fixedAmtInView,
+            notes: `🔀 Fixed Split Forecast: £${fixedAmtInView.toLocaleString()}/mo allocated to ${allocsInView.map(a => a.department).join(', ')}`
+          };
+          return;
         }
 
-        if (hasAllocAway) {
-          const totalAllocAway = (s.departmentAllocations || []).reduce((acc, a) => acc + Number(a.amount || 0), 0);
+        if (isHomeInView && totalAllocAway > 0) {
           const retainedBasic = Math.max(0, (cell.basic || 0) - totalAllocAway);
           matrix[s.id][m] = {
             ...cell,
             basic: retainedBasic,
             total: retainedBasic + (cell.commission || 0),
             totalWithReimbursements: retainedBasic + (cell.reimbursements || 0) + (cell.commission || 0),
-            notes: `Home Dept Balance Forecast: £${retainedBasic.toLocaleString()} (after £${totalAllocAway.toLocaleString()} split to ${(s.departmentAllocations || []).map(a => a.department).join(', ')})`
+            notes: `Home Dept Balance Forecast: £${retainedBasic.toLocaleString()} (after £${totalAllocAway.toLocaleString()} split to ${allocsAway.map(a => a.department).join(', ')})`
           };
           return;
         }
@@ -1603,7 +1597,6 @@ export default function DepartmentTeamCostTab({
         salesSubRows.push([
           `  ↳ ${s.fullName}${dealsSuffix}`,
           ...monthCols,
-          Math.round(sSales.ytvTotal),
           Math.round(sSales.grandTotal)
         ]);
       });
@@ -1613,17 +1606,14 @@ export default function DepartmentTeamCostTab({
       filteredStaff.forEach(s => {
         const staffCost = staffMonthlyData[s.id] || {};
         let sTotal = 0;
-        let sYtv = 0;
         const monthCols = monthsList.map(m => {
           const val = staffCost[m]?.total || 0;
           sTotal += val;
-          if (m <= reconciledCutoffMonth) sYtv += val;
           return Math.round(val);
         });
         teamSubRows.push([
           `  ↳ ${s.fullName} (${s.jobTitle || 'Recruiter'})`,
           ...monthCols,
-          Math.round(sYtv),
           Math.round(sTotal)
         ]);
       });
@@ -1635,18 +1625,15 @@ export default function DepartmentTeamCostTab({
         relevantSharedStaff.forEach(s => {
           const sData = sharedStaffMonthlyData[s.id] || {};
           let sTotal = 0;
-          let sYtv = 0;
           const monthCols = monthsList.map(m => {
             const val = sData[m]?.apportionedCost || 0;
             sTotal += val;
-            if (m <= reconciledCutoffMonth) sYtv += val;
             return Math.round(val);
           });
           const badge = sData[reconciledCutoffMonth || monthsList[0]]?.roleBadge || 'Shared';
           sharedSubRows.push([
             `    ↳ ${s.fullName} (${badge})`,
             ...monthCols,
-            Math.round(sYtv),
             Math.round(sTotal)
           ]);
         });
@@ -1663,7 +1650,6 @@ export default function DepartmentTeamCostTab({
         toolSubRows.push([
           `  ↳ ${t.name} (${basisLabel})`,
           ...monthCols,
-          Math.round(ytvCost),
           Math.round(periodTotalCost)
         ]);
       });
@@ -1684,11 +1670,10 @@ export default function DepartmentTeamCostTab({
           departmentPnlTotals.overallMarginPct.toFixed(1) + '%'
         ],
         [],
-        ['Account Line Item (GBP)', ...monthHeaders, 'YTV', 'Period Total'],
+        ['Account Line Item (GBP)', ...monthHeaders, 'Period Total'],
         [
           'Active Team Headcount',
           ...monthsList.map(m => monthlyHeadcount[m] || 0),
-          '—',
           Math.round(combinedDepartmentTotals.avgHeadcount) + ' (Avg)'
         ],
         [],
@@ -1698,7 +1683,6 @@ export default function DepartmentTeamCostTab({
         [
           'Team Placements Billings',
           ...monthsList.map(m => Math.round(teamSalesTotals.monthlySum[m] || 0)),
-          Math.round(teamSalesTotals.ytvTotal),
           Math.round(teamSalesTotals.grandTotal)
         ],
         ...salesSubRows,
@@ -1709,7 +1693,6 @@ export default function DepartmentTeamCostTab({
         [
           'Apportioned Team Remuneration',
           ...monthsList.map(m => Math.round(staffRemunerationTotals.monthlySum[m] || 0)),
-          Math.round(staffRemunerationTotals.ytvTotal),
           Math.round(staffRemunerationTotals.grandTotal)
         ],
         ...teamSubRows,
@@ -1721,7 +1704,6 @@ export default function DepartmentTeamCostTab({
         [
           'Contracted Software & Tool Licenses',
           ...monthsList.map(m => Math.round(toolTotals.monthlySum[m] || 0)),
-          Math.round(toolTotals.ytvTotal),
           Math.round(toolTotals.grandTotal)
         ],
         ...toolSubRows,
@@ -1732,55 +1714,46 @@ export default function DepartmentTeamCostTab({
         [
           '➕ Team Sales & Placements Billings',
           ...monthsList.map(m => Math.round(teamSalesTotals.monthlySum[m] || 0)),
-          Math.round(teamSalesTotals.ytvTotal),
           Math.round(teamSalesTotals.grandTotal)
         ],
         [
           '➖ 1. Team Remuneration (Salaries & Commissions)',
           ...monthsList.map(m => Math.round(staffRemunerationTotals.monthlySum[m] || 0)),
-          Math.round(staffRemunerationTotals.ytvTotal),
           Math.round(staffRemunerationTotals.grandTotal)
         ],
         [
           '➖ 2. Contracted Software & Tool Licenses',
           ...monthsList.map(m => Math.round(toolTotals.monthlySum[m] || 0)),
-          Math.round(toolTotals.ytvTotal),
           Math.round(toolTotals.grandTotal)
         ],
         [
           'TOTAL DEPARTMENT OPERATING COSTS',
           ...monthsList.map(m => Math.round(combinedDepartmentTotals.monthlySum[m] || 0)),
-          Math.round(combinedDepartmentTotals.ytvTotal),
           Math.round(combinedDepartmentTotals.grandTotal)
         ],
         [
           '🏆 DEPARTMENT NET PROFIT / CONTRIBUTION (P&L)',
           ...monthsList.map(m => Math.round(departmentPnlTotals.monthlyNetProfit[m] || 0)),
-          Math.round(departmentPnlTotals.ytvNetProfit),
           Math.round(departmentPnlTotals.grandNetProfit)
         ],
         [
           'Net Margin % (Profit ÷ Sales)',
           ...monthsList.map(m => (departmentPnlTotals.monthlyMarginPct[m] || 0).toFixed(1) + '%'),
-          '—',
           departmentPnlTotals.overallMarginPct.toFixed(1) + '%'
         ],
         [
           'Average Net Contribution per Consultant',
           ...monthsList.map(m => Math.round(departmentPnlTotals.monthlyNetContributionPerHead[m] || 0)),
-          '—',
           Math.round(departmentPnlTotals.overallContributionPerHead)
         ],
         [
           'Average Operating Cost per Recruiter / Head',
           ...monthsList.map(m => Math.round(combinedDepartmentTotals.avgCostPerHead[m] || 0)),
-          '—',
           Math.round(combinedDepartmentTotals.overallAvgCostPerHead)
         ],
         [
           '📈 CUMULATIVE RUNNING BALANCE (P&L)',
           ...monthsList.map(m => Math.round(departmentPnlTotals.monthlyRunningBalance[m] || 0)),
-          Math.round(departmentPnlTotals.monthlyRunningBalance[reconciledCutoffMonth] ?? departmentPnlTotals.ytvNetProfit),
           Math.round(departmentPnlTotals.grandNetProfit)
         ]
       ];
@@ -1829,7 +1802,6 @@ export default function DepartmentTeamCostTab({
           <tr class="sub-row">
             <td>${s.fullName} <span style="color:#64748b; font-size:7pt;">(${s.jobTitle || 'Recruiter'}${sSales.placementCount > 0 ? ` • ${sSales.placementCount} deals` : ''})</span></td>
             ${monthsList.map(m => `<td>${formatGBP(sSales.monthlySales[m] || 0)}</td>`).join('')}
-            <td style="font-weight:600; background:#f0fdf4;">${formatGBP(sSales.ytvTotal)}</td>
             <td style="font-weight:700; color:#059669;">${formatGBP(sSales.grandTotal)}</td>
           </tr>
         `;
@@ -1840,11 +1812,9 @@ export default function DepartmentTeamCostTab({
       filteredStaff.forEach(s => {
         const staffCost = staffMonthlyData[s.id] || {};
         let sTotal = 0;
-        let sYtv = 0;
         const cols = monthsList.map(m => {
           const val = staffCost[m]?.total || 0;
           sTotal += val;
-          if (m <= reconciledCutoffMonth) sYtv += val;
           return `<td>${formatGBP(val)}</td>`;
         }).join('');
 
@@ -1852,7 +1822,6 @@ export default function DepartmentTeamCostTab({
           <tr class="sub-row">
             <td>${s.fullName} <span style="color:#64748b; font-size:7pt;">(${s.jobTitle || 'Recruiter'})</span></td>
             ${cols}
-            <td style="font-weight:600; background:#f8fafc;">${formatGBP(sYtv)}</td>
             <td style="font-weight:700;">${formatGBP(sTotal)}</td>
           </tr>
         `;
@@ -1863,7 +1832,7 @@ export default function DepartmentTeamCostTab({
       if (relevantSharedStaff.length > 0) {
         sharedRowsHtml += `
           <tr class="sub-hdr">
-            <td colspan="${monthsList.length + 3}" style="padding-left:14px; font-weight:700; color:#475569; font-size:7.5pt; background:#f1f5f9;">
+            <td colspan="${monthsList.length + 2}" style="padding-left:14px; font-weight:700; color:#475569; font-size:7.5pt; background:#f1f5f9;">
               ↳ Apportioned SA Shared Roles & Shared Direction (Headcount Pro-Rata)
             </td>
           </tr>
@@ -1871,11 +1840,9 @@ export default function DepartmentTeamCostTab({
         relevantSharedStaff.forEach(s => {
           const sData = sharedStaffMonthlyData[s.id] || {};
           let sTotal = 0;
-          let sYtv = 0;
           const cols = monthsList.map(m => {
             const val = sData[m]?.apportionedCost || 0;
             sTotal += val;
-            if (m <= reconciledCutoffMonth) sYtv += val;
             return `<td>${formatGBP(val)}</td>`;
           }).join('');
 
@@ -1883,7 +1850,6 @@ export default function DepartmentTeamCostTab({
             <tr class="sub-row" style="color:#4338ca;">
               <td>${s.fullName} <span style="font-size:7pt;">(${sData[reconciledCutoffMonth || monthsList[0]]?.roleBadge || 'Shared'})</span></td>
               ${cols}
-              <td style="font-weight:600; background:#f8fafc;">${formatGBP(sYtv)}</td>
               <td style="font-weight:700;">${formatGBP(sTotal)}</td>
             </tr>
           `;
@@ -1907,7 +1873,6 @@ export default function DepartmentTeamCostTab({
           <tr class="sub-row">
             <td>${t.name} <span style="color:#64748b; font-size:7pt;">(${basisLabel})</span></td>
             ${cols}
-            <td style="font-weight:600; background:#f8fafc;">${formatGBP(ytvCost)}</td>
             <td style="font-weight:700;">${formatGBP(periodTotalCost)}</td>
           </tr>
         `;
@@ -2118,31 +2083,28 @@ export default function DepartmentTeamCostTab({
               <tr>
                 <th>Account Line Item (GBP)</th>
                 ${monthHeaders.map(mh => `<th>${mh}</th>`).join('')}
-                <th style="background:#e0e7ff;">YTV</th>
                 <th style="background:#f1f5f9;">Period Total</th>
               </tr>
             </thead>
             <tbody>
               <!-- Section 0: Team Sales -->
               <tr class="section-hdr" style="color:#059669; background:#f0fdf4;">
-                <td colspan="${monthsList.length + 3}">0. Team Sales & Placements Billings (Revenue)</td>
+                <td colspan="${monthsList.length + 2}">0. Team Sales & Placements Billings (Revenue)</td>
               </tr>
               <tr class="row-summary" style="color:#059669; background:#f0fdf4;">
                 <td>Team Placements Billings</td>
                 ${monthsList.map(m => `<td>${formatGBP(teamSalesTotals.monthlySum[m] || 0)}</td>`).join('')}
-                <td style="font-weight:700;">${formatGBP(teamSalesTotals.ytvTotal)}</td>
                 <td style="font-weight:800;">${formatGBP(teamSalesTotals.grandTotal)}</td>
               </tr>
               ${salesRowsHtml}
 
               <!-- Section 1: Team Remuneration -->
               <tr class="section-hdr">
-                <td colspan="${monthsList.length + 3}">1. Team Remuneration (Salaries, Freelance & Commissions)</td>
+                <td colspan="${monthsList.length + 2}">1. Team Remuneration (Salaries, Freelance & Commissions)</td>
               </tr>
               <tr class="row-summary">
                 <td>Apportioned Team Remuneration</td>
                 ${monthsList.map(m => `<td>${formatGBP(staffRemunerationTotals.monthlySum[m] || 0)}</td>`).join('')}
-                <td style="font-weight:700;">${formatGBP(staffRemunerationTotals.ytvTotal)}</td>
                 <td style="font-weight:800;">${formatGBP(staffRemunerationTotals.grandTotal)}</td>
               </tr>
               ${teamRowsHtml}
@@ -2150,42 +2112,37 @@ export default function DepartmentTeamCostTab({
 
               <!-- Section 2: Software Tools -->
               <tr class="section-hdr">
-                <td colspan="${monthsList.length + 3}">2. Software Licenses & CRM Systems (Contract Ratchet Engine) Overheads</td>
+                <td colspan="${monthsList.length + 2}">2. Software Licenses & CRM Systems (Contract Ratchet Engine) Overheads</td>
               </tr>
               <tr class="row-summary">
                 <td>Contracted Software & Tool Licenses</td>
                 ${monthsList.map(m => `<td>${formatGBP(toolTotals.monthlySum[m] || 0)}</td>`).join('')}
-                <td style="font-weight:700;">${formatGBP(toolTotals.ytvTotal)}</td>
                 <td style="font-weight:800;">${formatGBP(toolTotals.grandTotal)}</td>
               </tr>
               ${toolRowsHtml}
 
               <!-- Section 3: Consolidated Summary & P&L Statement -->
               <tr class="section-hdr" style="border-top:2px solid #0f172a; font-size:7.5pt;">
-                <td colspan="${monthsList.length + 3}">3. Consolidated Department Summary & Team P&L Statement</td>
+                <td colspan="${monthsList.length + 2}">3. Consolidated Department Summary & Team P&L Statement</td>
               </tr>
               <tr style="font-weight:700; color:#059669; background:#f0fdf4;">
                 <td>➕ Team Sales & Placements Billings</td>
                 ${monthsList.map(m => `<td>${formatGBP(teamSalesTotals.monthlySum[m] || 0)}</td>`).join('')}
-                <td>${formatGBP(teamSalesTotals.ytvTotal)}</td>
                 <td>${formatGBP(teamSalesTotals.grandTotal)}</td>
               </tr>
               <tr style="font-weight:600;">
                 <td>➖ 1. Team Remuneration (Salaries & Commissions)</td>
                 ${monthsList.map(m => `<td>${formatGBP(staffRemunerationTotals.monthlySum[m] || 0)}</td>`).join('')}
-                <td>${formatGBP(staffRemunerationTotals.ytvTotal)}</td>
                 <td>${formatGBP(staffRemunerationTotals.grandTotal)}</td>
               </tr>
               <tr style="font-weight:600;">
                 <td>➖ 2. Contracted Software & Tool Licenses</td>
                 ${monthsList.map(m => `<td>${formatGBP(toolTotals.monthlySum[m] || 0)}</td>`).join('')}
-                <td>${formatGBP(toolTotals.ytvTotal)}</td>
                 <td>${formatGBP(toolTotals.grandTotal)}</td>
               </tr>
               <tr style="font-weight:800; background:#f8fafc; border-top:1.5px solid #0f172a;">
                 <td>TOTAL DEPARTMENT OPERATING COSTS</td>
                 ${monthsList.map(m => `<td>${formatGBP(combinedDepartmentTotals.monthlySum[m] || 0)}</td>`).join('')}
-                <td>${formatGBP(combinedDepartmentTotals.ytvTotal)}</td>
                 <td style="font-size:8.5pt;">${formatGBP(combinedDepartmentTotals.grandTotal)}</td>
               </tr>
               <tr class="row-pnl">
@@ -2196,9 +2153,6 @@ export default function DepartmentTeamCostTab({
                   const p = departmentPnlTotals.monthlyNetProfit[m] || 0;
                   return `<td style="color:${p >= 0 ? '#059669' : '#dc2626'};">${p >= 0 ? '+' : ''}${formatGBP(p)}</td>`;
                 }).join('')}
-                <td style="color:${departmentPnlTotals.ytvNetProfit >= 0 ? '#059669' : '#dc2626'};">
-                  ${departmentPnlTotals.ytvNetProfit >= 0 ? '+' : ''}${formatGBP(departmentPnlTotals.ytvNetProfit)}
-                </td>
                 <td style="color:${departmentPnlTotals.grandNetProfit >= 0 ? '#059669' : '#dc2626'}; font-size:9.5pt;">
                   ${departmentPnlTotals.grandNetProfit >= 0 ? '+' : ''}${formatGBP(departmentPnlTotals.grandNetProfit)}
                 </td>
@@ -2206,19 +2160,16 @@ export default function DepartmentTeamCostTab({
               <tr style="font-weight:600; font-size:7pt; color:#475569;">
                 <td>Net Margin % (Profit ÷ Sales)</td>
                 ${monthsList.map(m => `<td>${(departmentPnlTotals.monthlyMarginPct[m] || 0).toFixed(1)}%</td>`).join('')}
-                <td>—</td>
                 <td style="font-weight:700;">${departmentPnlTotals.overallMarginPct.toFixed(1)}%</td>
               </tr>
               <tr style="font-size:7pt; color:#475569;">
                 <td>Average Net Contribution per Consultant</td>
                 ${monthsList.map(m => `<td>${formatGBP(departmentPnlTotals.monthlyNetContributionPerHead[m] || 0)}</td>`).join('')}
-                <td>—</td>
                 <td style="font-weight:700;">${formatGBP(departmentPnlTotals.overallContributionPerHead)}</td>
               </tr>
               <tr style="font-size:7pt; color:#64748b;">
                 <td>Average Operating Cost per Recruiter / Head</td>
                 ${monthsList.map(m => `<td>${formatGBP(combinedDepartmentTotals.avgCostPerHead[m] || 0)}</td>`).join('')}
-                <td>—</td>
                 <td>${formatGBP(combinedDepartmentTotals.overallAvgCostPerHead)}</td>
               </tr>
               <!-- Concluding Row: Cumulative Running Balance of P&L -->
@@ -2230,9 +2181,6 @@ export default function DepartmentTeamCostTab({
                   const cum = departmentPnlTotals.monthlyRunningBalance[m] || 0;
                   return `<td style="color:${cum >= 0 ? '#059669' : '#dc2626'};">${cum >= 0 ? '+' : ''}${formatGBP(cum)}</td>`;
                 }).join('')}
-                <td style="color:${(departmentPnlTotals.monthlyRunningBalance[reconciledCutoffMonth] ?? departmentPnlTotals.ytvNetProfit) >= 0 ? '#059669' : '#dc2626'}; font-weight:800;">
-                  ${(departmentPnlTotals.monthlyRunningBalance[reconciledCutoffMonth] ?? departmentPnlTotals.ytvNetProfit) >= 0 ? '+' : ''}${formatGBP(departmentPnlTotals.monthlyRunningBalance[reconciledCutoffMonth] ?? departmentPnlTotals.ytvNetProfit)}
-                </td>
                 <td style="color:${departmentPnlTotals.grandNetProfit >= 0 ? '#059669' : '#dc2626'}; font-weight:900; font-size:9.5pt;">
                   ${departmentPnlTotals.grandNetProfit >= 0 ? '+' : ''}${formatGBP(departmentPnlTotals.grandNetProfit)}
                 </td>
@@ -2554,9 +2502,6 @@ export default function DepartmentTeamCostTab({
             }}>
               {departmentPnlTotals.grandNetProfit >= 0 ? '+' : ''}{formatGBP(departmentPnlTotals.grandNetProfit)}
             </div>
-            <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-              YTV Reconciled: {departmentPnlTotals.ytvNetProfit >= 0 ? '+' : ''}{formatGBP(departmentPnlTotals.ytvNetProfit)}
-            </div>
           </div>
 
           {/* Card 5: Contract Commitment & Spare Seats */}
@@ -2633,9 +2578,6 @@ export default function DepartmentTeamCostTab({
                   {formatMonthLabel(m)}
                 </th>
               ))}
-              <th style={{ padding: '8px 8px', textAlign: 'right', fontWeight: 700, fontSize: '11px', backgroundColor: 'rgba(99, 102, 241, 0.08)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                YTV
-              </th>
               <th style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, fontSize: '11px', backgroundColor: 'var(--bg-secondary)', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 Period Total
               </th>
@@ -2703,9 +2645,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(teamSalesTotals.monthlySum[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--success)', backgroundColor: 'rgba(16, 185, 129, 0.1)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                {formatGBP(teamSalesTotals.ytvTotal)}
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: 'var(--success)', fontSize: '13px', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(teamSalesTotals.grandTotal)}
               </td>
@@ -2716,7 +2655,7 @@ export default function DepartmentTeamCostTab({
               <>
                 {salesStaff.length === 0 ? (
                   <tr>
-                    <td colSpan={monthsList.length + 3} style={{ padding: '12px 24px', fontStyle: 'italic', color: 'var(--text-secondary)' }}>
+                    <td colSpan={monthsList.length + 2} style={{ padding: '12px 24px', fontStyle: 'italic', color: 'var(--text-secondary)' }}>
                       No consultants found for the selected department filter.
                     </td>
                   </tr>
@@ -2730,7 +2669,7 @@ export default function DepartmentTeamCostTab({
                           position: 'sticky', 
                           left: 0, 
                           backgroundColor: 'var(--bg-primary)', 
-                          zIndex: 1,
+                          zIndex: 1, 
                           width: '320px',
                           minWidth: '320px',
                           maxWidth: '320px',
@@ -2757,9 +2696,6 @@ export default function DepartmentTeamCostTab({
                             {formatGBP(sSales.monthlySales[m] || 0)}
                           </td>
                         ))}
-                        <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'monospace', backgroundColor: 'rgba(16, 185, 129, 0.05)', fontWeight: 600, width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                          {formatGBP(sSales.ytvTotal)}
-                        </td>
                         <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: sSales.grandTotal > 0 ? 'var(--success)' : 'inherit', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                           {formatGBP(sSales.grandTotal)}
                         </td>
@@ -2775,7 +2711,7 @@ export default function DepartmentTeamCostTab({
                 ========================================================== */}
             <tr className="section-header" style={{ backgroundColor: 'var(--bg-card)', borderTop: '2px solid var(--border-color)' }}>
               <td 
-                colSpan={monthsList.length + 3} 
+                colSpan={monthsList.length + 2} 
                 style={{ 
                   padding: '8px 14px', 
                   fontWeight: 800, 
@@ -2829,9 +2765,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(staffRemunerationTotals.monthlySum[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, backgroundColor: 'rgba(99, 102, 241, 0.04)', color: 'var(--success)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                {formatGBP(staffRemunerationTotals.ytvTotal)}
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--success)', fontSize: '13px', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(staffRemunerationTotals.grandTotal)}
               </td>
@@ -2842,14 +2775,13 @@ export default function DepartmentTeamCostTab({
               <>
                 {filteredStaff.length === 0 && relevantSharedStaff.length === 0 ? (
                   <tr>
-                    <td colSpan={monthsList.length + 3} style={{ padding: '12px 32px', color: 'var(--text-secondary)', fontStyle: 'italic', fontSize: '11px' }}>
+                    <td colSpan={monthsList.length + 2} style={{ padding: '12px 32px', color: 'var(--text-secondary)', fontStyle: 'italic', fontSize: '11px' }}>
                       No team members found matching current filters.
                     </td>
                   </tr>
                 ) : (
                   filteredStaff.map(s => {
                     let staffRowTotal = 0;
-                    let staffYtvTotal = 0;
 
                     return (
                       <tr 
@@ -2908,7 +2840,6 @@ export default function DepartmentTeamCostTab({
                           const cell = staffMonthlyData[s.id]?.[m];
                           const val = cell?.total || 0;
                           staffRowTotal += val;
-                          if (m <= reconciledCutoffMonth) staffYtvTotal += val;
 
                           return (
                             <td 
@@ -2928,9 +2859,6 @@ export default function DepartmentTeamCostTab({
                             </td>
                           );
                         })}
-                        <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, backgroundColor: 'rgba(99, 102, 241, 0.04)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                          {staffYtvTotal > 0 ? formatGBP(staffYtvTotal) : '—'}
-                        </td>
                         <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: 'var(--text-primary)', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                           {formatGBP(staffRowTotal)}
                         </td>
@@ -2943,7 +2871,7 @@ export default function DepartmentTeamCostTab({
                 {relevantSharedStaff.length > 0 && (
                   <>
                     <tr style={{ backgroundColor: 'rgba(99, 102, 241, 0.05)', borderBottom: '1px solid var(--border-color)', borderTop: '1px solid var(--border-color)' }}>
-                      <td colSpan={monthsList.length + 3} style={{ padding: '6px 20px', fontSize: '10px', fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                      <td colSpan={monthsList.length + 2} style={{ padding: '6px 20px', fontSize: '10px', fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                         <div style={{ position: 'sticky', left: '14px', display: 'inline-flex', alignItems: 'center' }}>
                           Apportioned SA Shared Costs &amp; Shared Roles (Headcount Split)
                         </div>
@@ -2952,7 +2880,6 @@ export default function DepartmentTeamCostTab({
 
                     {relevantSharedStaff.map(s => {
                       let sharedRowTotal = 0;
-                      let sharedYtvTotal = 0;
                       const monthData = sharedStaffMonthlyData[s.id] || {};
 
                       return (
@@ -2999,7 +2926,6 @@ export default function DepartmentTeamCostTab({
                             const d = monthData[m];
                             const val = d?.apportionedCost || 0;
                             sharedRowTotal += val;
-                            if (m <= reconciledCutoffMonth) sharedYtvTotal += val;
 
                             return (
                               <td 
@@ -3024,9 +2950,6 @@ export default function DepartmentTeamCostTab({
                               </td>
                             );
                           })}
-                          <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, backgroundColor: 'rgba(99, 102, 241, 0.04)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                            {sharedYtvTotal > 0 ? formatGBP(sharedYtvTotal) : '—'}
-                          </td>
                           <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: 'var(--text-primary)', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                             {formatGBP(sharedRowTotal)}
                           </td>
@@ -3059,9 +2982,6 @@ export default function DepartmentTeamCostTab({
                       {monthlyHeadcount[m] || 0} active
                     </td>
                   ))}
-                  <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'monospace', backgroundColor: 'rgba(99, 102, 241, 0.04)', color: 'var(--text-muted)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                    —
-                  </td>
                   <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                     {Math.round(combinedDepartmentTotals.avgHeadcount)} (Avg)
                   </td>
@@ -3074,7 +2994,7 @@ export default function DepartmentTeamCostTab({
                 ========================================================== */}
             <tr className="section-header" style={{ backgroundColor: 'var(--bg-card)', borderTop: '2px solid var(--border-color)' }}>
               <td 
-                colSpan={monthsList.length + 3} 
+                colSpan={monthsList.length + 2} 
                 style={{ 
                   padding: '8px 14px', 
                   fontWeight: 800, 
@@ -3152,9 +3072,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(toolTotals.monthlySum[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, backgroundColor: 'rgba(99, 102, 241, 0.04)', color: '#8b5cf6', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                {formatGBP(toolTotals.ytvTotal)}
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#8b5cf6', fontSize: '13px', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(toolTotals.grandTotal)}
               </td>
@@ -3165,7 +3082,7 @@ export default function DepartmentTeamCostTab({
               <>
                 {toolRatchetData.length === 0 ? (
                   <tr>
-                    <td colSpan={monthsList.length + 3} style={{ padding: '12px 32px', color: 'var(--text-secondary)', fontStyle: 'italic', fontSize: '11px' }}>
+                    <td colSpan={monthsList.length + 2} style={{ padding: '12px 32px', color: 'var(--text-secondary)', fontStyle: 'italic', fontSize: '11px' }}>
                       No software tools configured. Click "+ Add Software Tool" above to add Dialpad, CRM, or LinkedIn Recruiter.
                     </td>
                   </tr>
@@ -3319,9 +3236,6 @@ export default function DepartmentTeamCostTab({
                           </td>
                         );
                       })}
-                      <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, backgroundColor: 'rgba(99, 102, 241, 0.04)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                        {formatGBP(ytvCost)}
-                      </td>
                       <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: '#8b5cf6', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                         {formatGBP(periodTotalCost)}
                       </td>
@@ -3337,7 +3251,7 @@ export default function DepartmentTeamCostTab({
                 ========================================================== */}
             <tr className="section-header" style={{ backgroundColor: 'var(--bg-card)', borderTop: '3px solid var(--border-color)' }}>
               <td 
-                colSpan={monthsList.length + 3} 
+                colSpan={monthsList.length + 2} 
                 style={{ 
                   padding: '8px 14px', 
                   fontWeight: 800, 
@@ -3378,9 +3292,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(teamSalesTotals.monthlySum[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', backgroundColor: 'rgba(16, 185, 129, 0.1)', fontWeight: 700, color: 'var(--success)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                {formatGBP(teamSalesTotals.ytvTotal)}
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: 'var(--success)', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(teamSalesTotals.grandTotal)}
               </td>
@@ -3410,9 +3321,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(staffRemunerationTotals.monthlySum[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', backgroundColor: 'rgba(99, 102, 241, 0.04)', fontWeight: 600, width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                {formatGBP(staffRemunerationTotals.ytvTotal)}
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(staffRemunerationTotals.grandTotal)}
               </td>
@@ -3442,9 +3350,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(toolTotals.monthlySum[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', backgroundColor: 'rgba(99, 102, 241, 0.04)', fontWeight: 600, width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                {formatGBP(toolTotals.ytvTotal)}
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(toolTotals.grandTotal)}
               </td>
@@ -3474,9 +3379,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(combinedDepartmentTotals.monthlySum[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '10px 8px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text-primary)', backgroundColor: 'rgba(99, 102, 241, 0.1)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                {formatGBP(combinedDepartmentTotals.ytvTotal)}
-              </td>
               <td style={{ padding: '10px 10px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text-primary)', fontSize: '14px', width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(combinedDepartmentTotals.grandTotal)}
               </td>
@@ -3524,19 +3426,6 @@ export default function DepartmentTeamCostTab({
                 );
               })}
               <td style={{ 
-                padding: '10px 8px', 
-                textAlign: 'right', 
-                fontFamily: 'monospace', 
-                color: departmentPnlTotals.ytvNetProfit >= 0 ? 'var(--success)' : '#ef4444', 
-                fontWeight: 800,
-                backgroundColor: departmentPnlTotals.ytvNetProfit >= 0 ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                width: '95px',
-                minWidth: '95px',
-                boxSizing: 'border-box'
-              }}>
-                {departmentPnlTotals.ytvNetProfit >= 0 ? '+' : ''}{formatGBP(departmentPnlTotals.ytvNetProfit)}
-              </td>
-              <td style={{ 
                 padding: '10px 10px', 
                 textAlign: 'right', 
                 fontFamily: 'monospace', 
@@ -3579,9 +3468,6 @@ export default function DepartmentTeamCostTab({
                   </td>
                 );
               })}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text-muted)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                —
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', color: departmentPnlTotals.overallMarginPct >= 0 ? 'var(--success)' : '#ef4444', fontWeight: 700, width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {departmentPnlTotals.overallMarginPct.toFixed(1)}%
               </td>
@@ -3612,9 +3498,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(departmentPnlTotals.monthlyNetContributionPerHead[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text-muted)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                —
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', color: departmentPnlTotals.overallContributionPerHead >= 0 ? 'var(--success)' : '#ef4444', fontWeight: 700, width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(departmentPnlTotals.overallContributionPerHead)}
               </td>
@@ -3644,9 +3527,6 @@ export default function DepartmentTeamCostTab({
                   {formatGBP(combinedDepartmentTotals.avgCostPerHead[m] || 0)}
                 </td>
               ))}
-              <td style={{ padding: '8px 8px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text-muted)', width: '95px', minWidth: '95px', boxSizing: 'border-box' }}>
-                —
-              </td>
               <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text-secondary)', fontWeight: 700, width: '105px', minWidth: '105px', boxSizing: 'border-box' }}>
                 {formatGBP(combinedDepartmentTotals.overallAvgCostPerHead)}
               </td>
@@ -3694,20 +3574,6 @@ export default function DepartmentTeamCostTab({
                   </td>
                 );
               })}
-              <td style={{ 
-                padding: '10px 8px', 
-                textAlign: 'right', 
-                fontFamily: 'monospace', 
-                color: (departmentPnlTotals.monthlyRunningBalance[reconciledCutoffMonth] ?? departmentPnlTotals.ytvNetProfit) >= 0 ? 'var(--success)' : '#ef4444', 
-                fontWeight: 800,
-                backgroundColor: 'rgba(99, 102, 241, 0.22)',
-                width: '95px',
-                minWidth: '95px',
-                boxSizing: 'border-box'
-              }}>
-                {(departmentPnlTotals.monthlyRunningBalance[reconciledCutoffMonth] ?? departmentPnlTotals.ytvNetProfit) >= 0 ? '+' : ''}
-                {formatGBP(departmentPnlTotals.monthlyRunningBalance[reconciledCutoffMonth] ?? departmentPnlTotals.ytvNetProfit)}
-              </td>
               <td style={{ 
                 padding: '10px 10px', 
                 textAlign: 'right', 

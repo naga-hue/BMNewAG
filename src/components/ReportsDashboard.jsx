@@ -95,8 +95,85 @@ export default function ReportsDashboard({
   // Global Filters
   const [companyFilter, setCompanyFilter] = useState(['all']);
   const [deptFilter, setDeptFilter] = useState(isManager && userDept ? [userDept] : ['all']);
-  const [startMonth, setStartMonth] = useState('2026-01');
-  const [endMonth, setEndMonth] = useState('2026-12');
+  const getPeriodPresets = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth(); // 0-indexed: 0 = Jan, 10 = Nov
+
+    const pad = (n) => String(n).padStart(2, '0');
+    const thisMonthKey = `${y}-${pad(m + 1)}`;
+
+    // Next month
+    const nm = new Date(y, m + 1, 1);
+    const nextMonthKey = `${nm.getFullYear()}-${pad(nm.getMonth() + 1)}`;
+
+    // Last month
+    const lm = new Date(y, m - 1, 1);
+    const lastMonthKey = `${lm.getFullYear()}-${pad(lm.getMonth() + 1)}`;
+
+    // Quarters: Q1 = Jan-Mar, Q2 = Apr-Jun, Q3 = Jul-Sep, Q4 = Oct-Dec
+    const qIdx = Math.floor(m / 3);
+    const qStartMonth = qIdx * 3 + 1;
+    const thisQuarterStart = `${y}-${pad(qStartMonth)}`;
+    const thisQuarterEnd = `${y}-${pad(qStartMonth + 2)}`;
+
+    // Next quarter
+    const nqIdx = (qIdx + 1) % 4;
+    const nqYear = qIdx === 3 ? y + 1 : y;
+    const nqStartMonth = nqIdx * 3 + 1;
+    const nextQuarterStart = `${nqYear}-${pad(nqStartMonth)}`;
+    const nextQuarterEnd = `${nqYear}-${pad(nqStartMonth + 2)}`;
+
+    // Last quarter
+    const lqIdx = (qIdx - 1 + 4) % 4;
+    const lqYear = qIdx === 0 ? y - 1 : y;
+    const lqStartMonth = lqIdx * 3 + 1;
+    const lastQuarterStart = `${lqYear}-${pad(lqStartMonth)}`;
+    const lastQuarterEnd = `${lqYear}-${pad(lqStartMonth + 2)}`;
+
+    return {
+      this_year: { label: `This Calendar Year (${y})`, start: `${y}-01`, end: `${y}-12` },
+      next_year: { label: `Next Calendar Year (${y + 1})`, start: `${y + 1}-01`, end: `${y + 1}-12` },
+      last_year: { label: `Last Calendar Year (${y - 1})`, start: `${y - 1}-01`, end: `${y - 1}-12` },
+      this_quarter: { label: `This Quarter (Q${qIdx + 1} ${y})`, start: thisQuarterStart, end: thisQuarterEnd },
+      next_quarter: { label: `Next Quarter (Q${nqIdx + 1} ${nqYear})`, start: nextQuarterStart, end: nextQuarterEnd },
+      last_quarter: { label: `Last Quarter (Q${lqIdx + 1} ${lqYear})`, start: lastQuarterStart, end: lastQuarterEnd },
+      this_month: { label: `This Month (${now.toLocaleString('en-GB', { month: 'short' })} ${y})`, start: thisMonthKey, end: thisMonthKey },
+      next_month: { label: `Next Month (${nm.toLocaleString('en-GB', { month: 'short' })} ${nm.getFullYear()})`, start: nextMonthKey, end: nextMonthKey },
+      last_month: { label: `Last Month (${lm.toLocaleString('en-GB', { month: 'short' })} ${lm.getFullYear()})`, start: lastMonthKey, end: lastMonthKey },
+      ytd: { label: `Year to Date (Jan - ${now.toLocaleString('en-GB', { month: 'short' })} ${y})`, start: `${y}-01`, end: thisMonthKey },
+      custom: { label: 'Custom Range...', start: null, end: null }
+    };
+  };
+
+  const currentYear = new Date().getFullYear();
+  const [selectedPeriodPreset, setSelectedPeriodPreset] = useState('this_year');
+  const [startMonth, setStartMonth] = useState(`${currentYear}-01`);
+  const [endMonth, setEndMonth] = useState(`${currentYear}-12`);
+
+  const handlePeriodPresetChange = (presetKey) => {
+    setSelectedPeriodPreset(presetKey);
+    const presets = getPeriodPresets();
+    const target = presets[presetKey];
+    if (target && target.start && target.end) {
+      setStartMonth(target.start);
+      setEndMonth(target.end);
+    }
+  };
+
+  const handleStartMonthChange = (val) => {
+    setStartMonth(val);
+    const presets = getPeriodPresets();
+    const matched = Object.keys(presets).find(k => k !== 'custom' && presets[k].start === val && presets[k].end === endMonth);
+    setSelectedPeriodPreset(matched || 'custom');
+  };
+
+  const handleEndMonthChange = (val) => {
+    setEndMonth(val);
+    const presets = getPeriodPresets();
+    const matched = Object.keys(presets).find(k => k !== 'custom' && presets[k].start === startMonth && presets[k].end === val);
+    setSelectedPeriodPreset(matched || 'custom');
+  };
 
   useEffect(() => {
     if (isTeamCostOnly) {
@@ -559,9 +636,9 @@ export default function ReportsDashboard({
     try {
       let current = new Date(start + '-02');
       const targetEnd = new Date(end + '-02');
-      // Limit to max 24 periods to avoid freeze
+      // Limit to max 36 periods to avoid freeze
       let count = 0;
-      while (current <= targetEnd && count < 24) {
+      while (current <= targetEnd && count < 36) {
         const yr = current.getFullYear();
         const mo = String(current.getMonth() + 1).padStart(2, '0');
         list.push(`${yr}-${mo}`);
@@ -569,9 +646,10 @@ export default function ReportsDashboard({
         count++;
       }
     } catch (e) {
-      return ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'];
+      const cy = new Date().getFullYear();
+      return Array.from({ length: 12 }, (_, i) => `${cy}-${String(i + 1).padStart(2, '0')}`);
     }
-    return list.length > 0 ? list : ['2026-06'];
+    return list.length > 0 ? list : [start || `${new Date().getFullYear()}-01`];
   };
 
   const monthsList = generateMonthsRange(startMonth, endMonth);
@@ -1971,13 +2049,54 @@ export default function ReportsDashboard({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>Period / Timeframe:</span>
+            <select
+              className="select-filter"
+              value={selectedPeriodPreset}
+              onChange={(e) => handlePeriodPresetChange(e.target.value)}
+              style={{ 
+                padding: '5px 10px', 
+                fontWeight: 600, 
+                fontSize: '12px',
+                minWidth: '200px', 
+                height: '34px', 
+                borderRadius: 'var(--radius-md)',
+                backgroundColor: 'var(--bg-card)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border-color)',
+                cursor: 'pointer'
+              }}
+            >
+              <optgroup label="Calendar Years">
+                <option value="this_year">{getPeriodPresets().this_year.label}</option>
+                <option value="next_year">{getPeriodPresets().next_year.label}</option>
+                <option value="last_year">{getPeriodPresets().last_year.label}</option>
+              </optgroup>
+              <optgroup label="Quarterly">
+                <option value="this_quarter">{getPeriodPresets().this_quarter.label}</option>
+                <option value="next_quarter">{getPeriodPresets().next_quarter.label}</option>
+                <option value="last_quarter">{getPeriodPresets().last_quarter.label}</option>
+              </optgroup>
+              <optgroup label="Monthly">
+                <option value="this_month">{getPeriodPresets().this_month.label}</option>
+                <option value="next_month">{getPeriodPresets().next_month.label}</option>
+                <option value="last_month">{getPeriodPresets().last_month.label}</option>
+              </optgroup>
+              <optgroup label="Cumulative / Custom">
+                <option value="ytd">{getPeriodPresets().ytd.label}</option>
+                <option value="custom">Custom Range...</option>
+              </optgroup>
+            </select>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
             <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>Start Period:</span>
             <input 
               type="month"
               className="select-filter"
               value={startMonth}
-              onChange={(e) => setStartMonth(e.target.value)}
-              style={{ padding: '5px' }}
+              onChange={(e) => handleStartMonthChange(e.target.value)}
+              style={{ padding: '5px', height: '34px', borderRadius: 'var(--radius-md)' }}
             />
           </div>
 
@@ -1987,8 +2106,8 @@ export default function ReportsDashboard({
               type="month"
               className="select-filter"
               value={endMonth}
-              onChange={(e) => setEndMonth(e.target.value)}
-              style={{ padding: '5px' }}
+              onChange={(e) => handleEndMonthChange(e.target.value)}
+              style={{ padding: '5px', height: '34px', borderRadius: 'var(--radius-md)' }}
             />
           </div>
 

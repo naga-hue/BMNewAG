@@ -314,7 +314,12 @@ export function isInternalContraTransfer(
     'transfer to wise',
     'transfer from wise',
     'deposit from wise',
-    'deposit to wise'
+    'deposit to wise',
+    'topped up account',
+    'money added',
+    'money_added',
+    'converted',
+    'conversion'
   ];
 
   if (contraKeywords.some(kw => combined.includes(kw))) {

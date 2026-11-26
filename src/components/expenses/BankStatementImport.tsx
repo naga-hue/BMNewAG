@@ -794,10 +794,11 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
     }
   };
 
-  const handleBankFileChange = (e: React.ChangeEvent<HTMLInputElement>, bank: any) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      processBankStatementFile(file, bank.bankId, bank.companyId, bank.currency);
+  const handleBankFileChange = async (e: React.ChangeEvent<HTMLInputElement>, bank: any) => {
+    if (e.target.files && e.target.files.length > 0) {
+      for (const file of Array.from(e.target.files)) {
+        await processBankStatementFile(file, bank.bankId, bank.companyId, bank.currency);
+      }
       e.target.value = '';
     }
   };
@@ -958,30 +959,60 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
     }
 
     if (targetBankAccountId) {
+      const existingHeld = heldStatements[targetBankAccountId];
+      let finalRows = rows;
+      let finalFileName = file.name;
+      let finalEarliest = earliestDate;
+      let finalLatest = latestDate;
+
+      if (existingHeld && existingHeld.rawRows && existingHeld.rawRows.length > 0) {
+        // If appending multi-month statements, deduplicate rows
+        const existingKeySet = new Set(existingHeld.rawRows.map(r => r.join('|~|')));
+        const newUniqueRows = rows.filter(r => !existingKeySet.has(r.join('|~|')));
+        finalRows = [...existingHeld.rawRows, ...newUniqueRows];
+        finalFileName = existingHeld.fileName.includes(file.name) 
+          ? existingHeld.fileName 
+          : `${existingHeld.fileName}, ${file.name}`;
+        
+        if (existingHeld.earliestStatementDate && (!finalEarliest || existingHeld.earliestStatementDate < finalEarliest)) {
+          finalEarliest = existingHeld.earliestStatementDate;
+        }
+        if (existingHeld.latestStatementDate && (!finalLatest || existingHeld.latestStatementDate > finalLatest)) {
+          finalLatest = existingHeld.latestStatementDate;
+        }
+      }
+
       // Store directly into multi-bank held queue!
       const newHeld: HeldBankStatement = {
-        id: `stmt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        id: existingHeld?.id || `stmt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
         bankAccountId: targetBankAccountId,
         companyId: targetCompanyId || '',
         currency: targetCurrency || 'GBP',
-        fileName: file.name,
+        fileName: finalFileName,
         uploadedAt: new Date().toISOString(),
         headers,
-        rawRows: rows,
+        rawRows: finalRows,
         columnMappings: initialMap,
         dateFormat,
         amountMode: detectedMode,
-        latestStatementDate: latestDate,
-        earliestStatementDate: earliestDate,
+        latestStatementDate: finalLatest,
+        earliestStatementDate: finalEarliest,
         categorizedRows: []
       };
       const updated = { ...heldStatements, [targetBankAccountId]: newHeld };
       updateHeldStatements(updated);
-      onShowToast(`Uploaded & held statement "${file.name}" (${rows.length} rows, up to ${formatDisplayDate(latestDate)})! You can choose the next statement or open the desk.`, "success");
+      onShowToast(`Uploaded statement "${file.name}" (total ${finalRows.length} transactions, ${formatDisplayDate(finalEarliest)} to ${formatDisplayDate(finalLatest)})!`, "success");
     } else {
-      // General upload -> load into current import session
+      // General upload -> load into current import session (appending if already present)
       setCsvHeaders(headers);
-      setCsvRows(rows);
+      setCsvRows(prev => {
+        if (prev && prev.length > 0) {
+          const existingKeySet = new Set(prev.map(r => r.join('|~|')));
+          const newUnique = rows.filter(r => !existingKeySet.has(r.join('|~|')));
+          return [...prev, ...newUnique];
+        }
+        return rows;
+      });
       setCsvFile(file);
       setColumnMappings(initialMap);
       setActiveViewMode('mapping');
@@ -1111,16 +1142,21 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
     }
   };
 
-  const handleCSVDrop = (e: React.DragEvent) => {
+  const handleCSVDrop = async (e: React.DragEvent) => {
     e.preventDefault();
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      processBankStatementFile(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      for (const file of Array.from(e.dataTransfer.files)) {
+        await processBankStatementFile(file);
+      }
     }
   };
 
-  const handleCSVSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      processBankStatementFile(e.target.files[0]);
+  const handleCSVSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      for (const file of Array.from(e.target.files)) {
+        await processBankStatementFile(file);
+      }
+      e.target.value = '';
     }
   };
 
@@ -1369,6 +1405,15 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
         }
       }
 
+      const isAlreadyCaptured = isRowCapturedInLedger(
+        standardizedDate,
+        amtVal,
+        payeeVal,
+        refVal,
+        rowBankAccountId,
+        ledgerExpenses
+      );
+
       return {
         id: `stmt-row-${idx}-${Date.now()}`,
         date: standardizedDate,
@@ -1385,7 +1430,7 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
         selectedStaffIds: autoStaffIds,
         linkedPlacementId: '',
         isCredit: isCredit,
-        committed: false,
+        committed: isAlreadyCaptured,
         fxRate: rowFxRate,
         amountGBP: rowAmountGBP,
         isContra,
@@ -1440,6 +1485,13 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
         amountMode
       };
       updateHeldStatements({ ...heldStatements, [statementBankAccountId]: updatedHeld });
+    }
+    const alreadyCapturedCount = parsedRows.filter(r => r.committed).length;
+    const newPendingCount = parsedRows.filter(r => !r.committed).length;
+    if (alreadyCapturedCount > 0) {
+      onShowToast(`Processed ${parsedRows.length} transactions: ${alreadyCapturedCount} already in books (skipped duplicates), ${newPendingCount} new transactions ready for review!`, "info");
+    } else {
+      onShowToast(`Loaded ${parsedRows.length} new transactions ready for review!`, "success");
     }
     setImportStep(3);
   };
@@ -1922,6 +1974,7 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px' }}>
                           <input
                             type="file"
+                            multiple
                             ref={(el) => (fileInputRefs.current[b.bankId] = el)}
                             style={{ display: 'none' }}
                             accept=".pdf, .csv, .xlsx, .xls, application/pdf, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel"
@@ -1992,6 +2045,7 @@ export default function BankStatementImport({ onShowToast }: BankStatementImport
             >
               <input 
                 type="file" 
+                multiple
                 id="general-statement-file-picker" 
                 accept=".pdf, .csv, .xlsx, .xls, application/pdf, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel" 
                 style={{ display: 'none' }}

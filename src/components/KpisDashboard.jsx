@@ -1417,15 +1417,15 @@ export default function KpisDashboard({
     try {
       const q = query(
         collection(db, 'dialpad_calls'),
-        where('dateStarted', '>=', start),
-        where('dateStarted', '<=', end + 'T23:59:59.999Z')
+        where('handlerId', '==', staffId)
       );
       
       const snap = await getDocs(q);
       const rawCalls = [];
       snap.forEach(d => {
         const callData = d.data();
-        if (callData.handlerId === staffId) {
+        const dStr = (callData.dateStarted || callData.date || '').substring(0, 10);
+        if (dStr >= start && dStr <= end) {
           rawCalls.push({ id: d.id, ...callData });
         }
       });
@@ -2204,7 +2204,7 @@ export default function KpisDashboard({
 
   // References for tracking window changes
   const lastDateRangeRef = useRef({ start: '', end: '' });
-  const lastCallsWindowRef = useRef({ start: '', end: '' });
+  const lastCallsWindowRef = useRef({ start: '', end: '', staffId: '' });
   const lastQandleWindowRef = useRef({ start: '', end: '' });
   const lastCrmWindowRef = useRef({ start: '', end: '' });
   const activeModalActivityIdRef = useRef(null);
@@ -2343,23 +2343,98 @@ export default function KpisDashboard({
     let isMounted = true;
     
     async function loadCallsData() {
-      const windowChanged = lastCallsWindowRef.current.start !== effectiveCallsWindow.start || lastCallsWindowRef.current.end !== effectiveCallsWindow.end;
+      const windowChanged = lastCallsWindowRef.current.start !== effectiveCallsWindow.start || 
+                            lastCallsWindowRef.current.end !== effectiveCallsWindow.end ||
+                            lastCallsWindowRef.current.staffId !== selectedStaffId;
       if (liveCalls.length === 0 || windowChanged) {
         setIsLoadingCalls(true);
-        lastCallsWindowRef.current = { start: effectiveCallsWindow.start, end: effectiveCallsWindow.end };
+        lastCallsWindowRef.current = { start: effectiveCallsWindow.start, end: effectiveCallsWindow.end, staffId: selectedStaffId };
       }
 
-      // 4-second safety timeout
+      // 8-second safety timeout
       const safetyTimeout = setTimeout(() => {
         if (isMounted) {
           setIsLoadingCalls(false);
         }
-      }, 4000);
+      }, 8000);
 
       const { start, end } = effectiveCallsWindow;
 
       try {
-        console.log(`[Calls] Querying call history from ${start} to ${end}...`);
+        console.log(`[Calls] Querying call history from ${start} to ${end} (staff: ${selectedStaffId})...`);
+
+        if (selectedStaffId !== 'all') {
+          // Direct staff query: fetches ALL calls for this recruiter, bypassing the 10,000 company-wide limit
+          const staffCallsQuery = query(
+            collection(db, 'dialpad_calls'),
+            where('handlerId', '==', selectedStaffId)
+          );
+          const snap = await getDocs(staffCallsQuery);
+          const callsList = [];
+          snap.forEach(doc => {
+            const data = doc.data();
+            const d = (data.dateStarted || data.date || '').substring(0, 10);
+            if (d >= start && d <= end) {
+              callsList.push({ id: doc.id, ...data });
+            }
+          });
+          callsList.sort((a, b) => (b.dateStarted || '').localeCompare(a.dateStarted || ''));
+          if (isMounted) {
+            setLiveCalls(callsList);
+            setCallsLastRefreshed(new Date().toLocaleTimeString());
+            setIsLoadingCalls(false);
+          }
+          return;
+        }
+
+        // Multi-staff / company-wide query:
+        const startDateObj = new Date(start);
+        const endDateObj = new Date(end);
+        const diffDays = Math.ceil((endDateObj - startDateObj) / (1000 * 60 * 60 * 24));
+
+        if (diffDays > 10) {
+          // Split into sub-windows of 10 days so large periods (e.g. 1 month with 25k calls) never get truncated by Firestore's 10k limit
+          const subWindows = [];
+          let cur = new Date(startDateObj);
+          while (cur <= endDateObj) {
+            const curStart = cur.toISOString().split('T')[0];
+            const nextDate = new Date(cur);
+            nextDate.setDate(nextDate.getDate() + 9);
+            const curEnd = (nextDate > endDateObj ? endDateObj : nextDate).toISOString().split('T')[0];
+            subWindows.push({ start: curStart, end: curEnd });
+            cur.setDate(cur.getDate() + 10);
+          }
+
+          const snaps = await Promise.all(subWindows.map(w => {
+            const q = query(
+              collection(db, 'dialpad_calls'),
+              where('dateStarted', '>=', w.start),
+              where('dateStarted', '<=', w.end + 'T23:59:59.999Z'),
+              limit(10000)
+            );
+            return getDocs(q);
+          }));
+
+          const callsList = [];
+          const seenIds = new Set();
+          snaps.forEach(snap => {
+            snap.forEach(doc => {
+              if (!seenIds.has(doc.id)) {
+                seenIds.add(doc.id);
+                callsList.push({ id: doc.id, ...doc.data() });
+              }
+            });
+          });
+          callsList.sort((a, b) => (b.dateStarted || '').localeCompare(a.dateStarted || ''));
+          if (isMounted) {
+            setLiveCalls(callsList);
+            setCallsLastRefreshed(new Date().toLocaleTimeString());
+            setIsLoadingCalls(false);
+          }
+          return;
+        }
+
+        // Standard short window (<= 10 days)
         const callsQuery = query(
           collection(db, 'dialpad_calls'),
           where('dateStarted', '>=', start),
@@ -2467,7 +2542,7 @@ export default function KpisDashboard({
     return () => {
       isMounted = false;
     };
-  }, [effectiveCallsWindow.start, effectiveCallsWindow.end, pollTrigger]);
+  }, [effectiveCallsWindow.start, effectiveCallsWindow.end, selectedStaffId, pollTrigger]);
 
   // Load Qandle activities when activeSubTab or effectiveQandleWindow changes
   useEffect(() => {
